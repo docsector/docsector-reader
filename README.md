@@ -123,6 +123,7 @@ Transform Markdown content into beautiful, navigable documentation sites — wit
 - 🧰 **Code Block Toolbar Override** — The metadata row (language label + copy button) follows the content by default — shown on multi-line, tabbed or breadcrumbed blocks, hidden on single-line ones — and the `toolbar` fence attribute overrides it both ways: `:toolbar="true";` opts a one-line command in, `:toolbar="false";` strips it from any block; on remote-README home pages (which cannot carry fence attributes) the row defaults ON for every block
 - 🍞 **Breadcrumb Path Display** — Show a file path breadcrumb above code blocks with the `breadcrumb` attribute; renders as clickable path segments
 - 🎨 **File Type Icons** — Automatically resolves file extension or filename to a Material Icon Theme SVG icon, shown inline in tabs and beside the last breadcrumb segment
+- 🔎 **Agent Search Endpoint** — Optional `agentSearch` publishes an external search endpoint across verification `<meta>`, hidden `<body>` note, `llms.txt` / `llms-full.txt`, static and negotiated `.md` pages (`404.md` included, stripped on Copy Page), and `rel="search"` `Link` headers from one URL
 - ⚙️ **Single Config File** — Customize branding, links, and languages via `docsector.config.js`
 
 ---
