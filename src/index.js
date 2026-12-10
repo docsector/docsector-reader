@@ -50,6 +50,12 @@
  * @param {string|null|false} [config.linkHeaders.apiCatalog='/.well-known/api-catalog'] - Target URI for rel="api-catalog"
  * @param {string|null|false} [config.linkHeaders.serviceDesc='/mcp'] - Target URI for rel="service-desc" (only emitted when MCP is enabled)
  * @param {string|null|false} [config.linkHeaders.describedBy='/llms.txt'] - Target URI for rel="describedby" (only emitted when llms.txt is generated)
+ * @param {Object} [config.agentSearch] - External search endpoint published to agents (meta, hidden note, llms.txt, .md pages, Link header)
+ * @param {string} config.agentSearch.endpoint - Absolute http(s) URL of the search endpoint
+ * @param {boolean} [config.agentSearch.enabled=true] - Set false to turn it off while keeping the section
+ * @param {{name: string, content: string}} [config.agentSearch.verification] - Site-verification <meta> written into every page head
+ * @param {string} [config.agentSearch.attribute='data-agent-search'] - data-* attribute marking the hidden note
+ * @param {string} [config.agentSearch.title] - Link header title (default: "Search <siteUrl host>")
  * @param {Object} [config.apiCatalog] - API catalog generation settings
  * @param {boolean} [config.apiCatalog.enabled=true] - Enables generation of API catalog artifact
  * @param {string} [config.apiCatalog.path='/.well-known/api-catalog'] - Output URI path for API catalog artifact
@@ -170,6 +176,9 @@ export function createDocsector (config = {}) {
       describedBy: '/llms.txt',
       ...config.linkHeaders
     },
+
+    // ? passed through as written — the defaults live in src/agent-search.js
+    agentSearch: config.agentSearch || null,
 
     apiCatalog: {
       enabled: true,

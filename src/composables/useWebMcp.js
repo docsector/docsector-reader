@@ -1,4 +1,5 @@
 import docsectorConfig from 'docsector.config.js'
+import * as AgentSearch from '../agent-search.js'
 import { pageValueI18nPath } from '../i18n/path'
 import { buildWebMcpTools } from '../webmcp-tools'
 
@@ -196,7 +197,8 @@ function createToolExecutes ({
               const response = await fetch(candidate)
               if (!response.ok) continue
 
-              content = await response.text()
+              // ? the static .md opens with the agent search section — not page content
+              content = AgentSearch.strip(await response.text(), AgentSearch.normalize(docsectorConfig))
               break
             } catch {
               // ? Unreachable file — try the next candidate

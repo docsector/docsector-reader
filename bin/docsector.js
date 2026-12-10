@@ -328,6 +328,13 @@ export default {
   //   describedBy: '/llms.txt'
   // },
 
+  // @ External search endpoint published to agents (optional)
+  // agentSearch: {
+  //   endpoint: 'https://search.example.com/ask?siteKey=KEY',
+  //   verification: { name: 'search-site-verification', content: 'KEY' },
+  //   attribute: 'data-agent-search'
+  // },
+
   // @ API catalog artifact (RFC 9727) (optional)
   // apiCatalog: {
   //   enabled: true,

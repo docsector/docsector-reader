@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import * as AgentSearch from '../src/agent-search.js'
 import * as DocumentHeaders from '../src/document-headers.js'
 import { buildWebMcpInlineScript } from '../src/webmcp-tools.js'
 
@@ -155,6 +156,7 @@ export async function prerenderSsr ({ projectRoot, packageRoot }) {
 
   const configUrl = pathToFileURL(resolve(projectRoot, 'docsector.config.js')).href
   const { default: config } = await import(configUrl)
+  const agentSearch = AgentSearch.normalize(config)
 
   // ! WebMCP tools register at HTML-parse time via this inline script — the
   //   low-priority entry bundle arrives seconds later on slow links, and
@@ -223,7 +225,9 @@ export async function prerenderSsr ({ projectRoot, packageRoot }) {
     ssrContext._meta.runtimePageContent = runtimePageContent
     ssrContext._meta.endingHeadTags += renderPreloads(ssrContext.modules)
 
-    return injectHeadScripts(dedupeMeta(prioritizePaint(renderTemplate(ssrContext))))
+    // ? after renderTemplate so Quasar's HTML minifier never strips quotes off
+    //   the verification meta or the data-* note attributes
+    return AgentSearch.inject(injectHeadScripts(dedupeMeta(prioritizePaint(renderTemplate(ssrContext)))), agentSearch)
   }
 
   // ! Route worklist — same predicate the meta prerenderer used; internal-link
@@ -314,7 +318,7 @@ export async function prerenderSsr ({ projectRoot, packageRoot }) {
   //   shipping an app shell (the SPA used to client-redirect these)
   for (const linkRoute of linkRoutes) {
     const escaped = linkRoute.target.replace(/"/g, '&quot;')
-    const redirectHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${escaped}"><link rel="canonical" href="${escaped}"><meta name="robots" content="noindex"><title>Redirecting…</title></head><body><a href="${escaped}">Continue</a></body></html>\n`
+    const redirectHtml = AgentSearch.inject(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${escaped}"><link rel="canonical" href="${escaped}"><meta name="robots" content="noindex"><title>Redirecting…</title></head><body><a href="${escaped}">Continue</a></body></html>\n`, agentSearch)
 
     const dir = resolve(clientDir, linkRoute.routePath)
     mkdirSync(dir, { recursive: true })
@@ -354,55 +358,21 @@ export async function prerenderSsr ({ projectRoot, packageRoot }) {
     // ? a bare page path is a written document too (single-segment ones need
     //   their own exact rule)
     const paths = DocumentHeaders.list(routes.flatMap((route) => route.basePath ? [route.routePath, route.basePath] : [route.routePath]))
+    const searchLink = AgentSearch.link(agentSearch)
+    const entries = paths
+      .map((path) => {
+        const lines = []
+        if (link !== null) lines.push(`  Link: ${link}`)
+        if (searchLink.length > 0) lines.push(`  Link: ${searchLink}`)
+        lines.push('  Cache-Control: public, max-age=0, must-revalidate')
+        return [path, lines]
+      })
+      .concat([['/assets/*', ['  Cache-Control: public, max-age=31536000, immutable']]])
 
-    // ? Cloudflare Pages lets the LAST rule matching a path own a header
-    //   name — appending a second "/" block here would clobber the
-    //   homepage's agent-discovery Link headers (api-catalog, service-doc,
-    //   ...). Merge into the existing path block instead.
     const headersPath = resolve(clientDir, '_headers')
-    const blocks = []
-    const byPath = new Map()
-    if (existsSync(headersPath)) {
-      for (const chunk of readFileSync(headersPath, 'utf-8').split(/\n{2,}/)) {
-        const trimmed = chunk.trimEnd()
-        if (trimmed === '') continue
+    const currentHeaders = existsSync(headersPath) ? readFileSync(headersPath, 'utf-8') : ''
 
-        const [pathLine, ...headerLines] = trimmed.split('\n')
-        const block = { path: pathLine.trim(), lines: headerLines }
-        blocks.push(block)
-        byPath.set(block.path, block)
-      }
-    }
-
-    const push = (path, lines) => {
-      const existing = byPath.get(path)
-      if (existing !== undefined) {
-        // ? stacking is right for Link (multiple values are valid — the
-        //   homepage's agent-discovery links live in the same block), but a
-        //   second Cache-Control line gets comma-joined by Cloudflare Pages
-        //   into conflicting directives — ours replaces the existing one
-        const addsCacheControl = lines.some((line) => /^\s*cache-control:/i.test(line))
-        if (addsCacheControl) {
-          existing.lines = existing.lines.filter((line) => !/^\s*cache-control:/i.test(line))
-        }
-        existing.lines.push(...lines)
-        return
-      }
-
-      const block = { path, lines: [...lines] }
-      blocks.push(block)
-      byPath.set(path, block)
-    }
-
-    for (const path of paths) {
-      const lines = []
-      if (link !== null) lines.push(`  Link: ${link}`)
-      lines.push('  Cache-Control: public, max-age=0, must-revalidate')
-      push(path, lines)
-    }
-    push('/assets/*', ['  Cache-Control: public, max-age=31536000, immutable'])
-
-    writeFileSync(headersPath, blocks.map((block) => `${block.path}\n${block.lines.join('\n')}`).join('\n\n') + '\n')
+    writeFileSync(headersPath, DocumentHeaders.merge(currentHeaders, entries))
     console.log(`\x1b[36m[docsector]\x1b[0m Added ${link !== null ? 'Early Hints Link + ' : ''}cache rules for ${paths.length} path patterns`)
   }
 

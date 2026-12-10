@@ -8,6 +8,7 @@ import { copyToClipboard, useQuasar } from 'quasar'
 import docsectorConfig from 'docsector.config.js'
 import gitDates from 'virtual:docsector-git-dates'
 import { versions } from 'virtual:docsector-books'
+import * as AgentSearch from '../agent-search.js'
 import { pageValueI18nPath } from '../i18n/path'
 import { useSsrSafeDark } from '../composables/useSsrSafeDark'
 import { latest as latestReleased, timeline } from './page-version-status.js'
@@ -220,7 +221,8 @@ const copyPage = async () => {
         const response = await fetch(url)
         if (!response.ok) continue
 
-        markdown = await response.text()
+        // ? the static .md opens with the agent search section — not page content
+        markdown = AgentSearch.strip(await response.text(), AgentSearch.normalize(docsectorConfig))
         break
       } catch {
         // ? Unreachable file — try the next candidate

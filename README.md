@@ -39,6 +39,7 @@ Transform Markdown content into beautiful, navigable documentation sites — wit
 - 🔗 **Homepage Link Headers** — Auto-generated `Link` response headers for agent discovery (`api-catalog`, `service-doc`, `service-desc`, `describedby`) per RFC 8288 / RFC 9727
 - ⚡ **Early Hints (103)** — Per-book `Link` preload rules in `_headers` expose each route's critical request wave so Cloudflare can 103-hint it before the HTML body arrives
 - 🔌 **MCP Server** — Auto-generated [MCP](https://modelcontextprotocol.io) server at `/mcp` for AI assistant integration (Claude Desktop, VS Code, etc.)
+- 🔎 **Agent Search Endpoint** — Optional `agentSearch` publishes an external search endpoint (e.g. Context7 Ask) to agents: a site-verification `<meta>`, a visually hidden note at the top of `<body>`, a `## Search` section in `llms.txt` and every `.md` page, and a `rel="search"` `Link` header — all from one endpoint, nothing visible on the pages
 - 📄 **llms.txt / llms-full.txt** — Auto-generated [llms.txt](https://llmstxt.org) index and full-content file for LLM discovery (requires `siteUrl` in config)
 
 ---
@@ -501,6 +502,47 @@ export default {
 ```
 
 Set any target to `null` or `false` to disable that relation.
+
+---
+
+## 🔎 Agent Search Endpoint
+
+`agentSearch` publishes an external search endpoint (for example [Context7 Ask](https://context7.com)) to AI agents, without adding anything visible to the pages. Every surface is built at build time from the one `endpoint`:
+
+- `<meta name="…" content="…">` in the `<head>` of every prerendered page (when `verification` is set)
+- a visually hidden note at the top of `<body>`, outside `#q-app` (agents reading the page as text see it; people and screen readers do not — `aria-hidden` plus an inline visually-hidden style)
+- a `## Search` section under the title and summary of `llms.txt` and `llms-full.txt`
+- a `## Search` section on top of every static `.md` page and the `404.md` markdown 404 response (the **Copy page** button strips it back out)
+- `Link: <endpoint>; rel="search"; type="text/plain"; title="…"` on every document in `_headers`
+
+```javascript
+const ASK_ENDPOINT = 'https://context7.com/api/v2/ask?siteKey=ask_xxx'
+
+export default {
+  // ...other config
+
+  agentSearch: {
+    endpoint: ASK_ENDPOINT,
+    verification: {
+      name: 'context7-site-verification',
+      content: new URL(ASK_ENDPOINT).searchParams.get('siteKey')
+    },
+    attribute: 'data-context7-ask', // marks the hidden note (default: data-agent-search)
+    title: 'Search docs.example.com' // Link title (default: "Search <siteUrl host>")
+  }
+}
+```
+
+The note and the `.md` section point to `llms.txt` only when `siteUrl` is set (that is when `llms.txt` is generated).
+
+### Validate
+
+```bash
+curl -s https://docs.example.com | grep -o '<meta name="context7-site-verification"[^>]*>'
+curl -s https://docs.example.com | grep -o 'This site has a search endpoint[^<]*'
+curl -sI https://docs.example.com | grep -i 'rel="search"'
+curl -s https://docs.example.com/llms.txt | head -8
+```
 
 ---
 

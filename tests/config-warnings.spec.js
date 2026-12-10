@@ -62,4 +62,21 @@ describe('reportConfigWarnings', () => {
       warn.mockRestore()
     }
   })
+
+  it('reports agentSearch warnings and stays silent for valid or disabled agentSearch', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    try {
+      reportConfigWarnings({ agentSearch: { endpoint: '/relative' } })
+      const messages = warn.mock.calls.map(call => call.join(' '))
+      expect(messages.filter(message => message.includes('agentSearch.endpoint must be an absolute http(s) URL'))).toHaveLength(1)
+
+      warn.mockClear()
+      reportConfigWarnings({ agentSearch: { enabled: false, endpoint: '/relative' } })
+      reportConfigWarnings({ agentSearch: { endpoint: 'https://context7.com/api/v2/ask?siteKey=ask_123' } })
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
+  })
 })

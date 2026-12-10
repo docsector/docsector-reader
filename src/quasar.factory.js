@@ -32,6 +32,7 @@ import { pathToFileURL } from 'url'
 import HJSON from 'hjson'
 
 import { normalizeAdsConfig } from './ads/config.js'
+import * as AgentSearch from './agent-search.js'
 import { normalizeAiAssistantConfig } from './ai-assistant/config.js'
 import * as DocumentHeaders from './document-headers.js'
 import * as HeaderConfig from './header/config.js'
@@ -1830,7 +1831,18 @@ function createPrerenderMetaPlugin (projectRoot) {
       const baseHtmlPath = resolve(distDir, 'index.html')
       if (!existsSync(baseHtmlPath)) return
 
-      const baseHtml = readFileSync(baseHtmlPath, 'utf-8')
+      // Dynamic import books registry and docsector config
+      const configUrl = pathToFileURL(resolve(projectRoot, 'docsector.config.js')).href
+
+      const { pageEntries } = await loadBooksRegistry(projectRoot)
+      const { default: config } = await import(configUrl)
+      const agentSearch = AgentSearch.normalize(config)
+
+      // ? inject after Quasar's HTML minifier so attribute quotes stay intact
+      const baseHtml = AgentSearch.inject(readFileSync(baseHtmlPath, 'utf-8'), agentSearch)
+      if (agentSearch !== null) {
+        writeFileSync(baseHtmlPath, baseHtml)
+      }
 
       // @ 404.html — its PRESENCE switches Cloudflare Pages out of
       //   SPA-fallback mode: a missing /assets/*.js then answers a real 404
@@ -1839,12 +1851,6 @@ function createPrerenderMetaPlugin (projectRoot) {
       //   an immutable rule. Unknown page routes serve this shell with status
       //   404 — the app boots and the router shows its own not-found view.
       writeFileSync(resolve(distDir, '404.html'), baseHtml)
-
-      // Dynamic import books registry and docsector config
-      const configUrl = pathToFileURL(resolve(projectRoot, 'docsector.config.js')).href
-
-      const { pageEntries } = await loadBooksRegistry(projectRoot)
-      const { default: config } = await import(configUrl)
 
       const brandingName = config.branding?.name || ''
       const brandingLogo = config.branding?.logo || ''
@@ -2038,23 +2044,24 @@ function createPrerenderMetaPlugin (projectRoot) {
           })
           : ''
 
+        const searchLink = AgentSearch.link(agentSearch)
         const paths = DocumentHeaders.list(documentPaths)
-        const rules = paths
+        const entries = paths
           .map(path => {
             const lines = []
             if (link.length > 0) lines.push(`  Link: ${link}`)
+            if (searchLink.length > 0) lines.push(`  Link: ${searchLink}`)
             lines.push('  Cache-Control: public, max-age=0, must-revalidate')
-            return `${path}\n${lines.join('\n')}`
+            return [path, lines]
           })
-          .concat(['/assets/*\n  Cache-Control: public, max-age=31536000, immutable'])
-          .join('\n\n') + '\n'
+          .concat([['/assets/*', ['  Cache-Control: public, max-age=31536000, immutable']]])
 
         const headersPath = resolve(distDir, '_headers')
         const currentHeaders = existsSync(headersPath)
-          ? readFileSync(headersPath, 'utf-8').trimEnd() + '\n\n'
+          ? readFileSync(headersPath, 'utf-8')
           : ''
 
-        writeFileSync(headersPath, currentHeaders + rules)
+        writeFileSync(headersPath, DocumentHeaders.merge(currentHeaders, entries))
         console.log(`\x1b[36m[docsector]\x1b[0m Added ${link.length > 0 ? 'Early Hints Link + ' : ''}cache rules for ${paths.length} path patterns`)
       }
 
@@ -2682,6 +2689,7 @@ export function reportConfigWarnings (config) {
   HeaderConfig.normalize(config, { onWarning })
   normalizeSponsorsConfig(config, { onWarning })
   normalizeAdsConfig(config, { onWarning })
+  AgentSearch.normalize(config, { onWarning })
 
   for (const message of messages) {
     console.warn(`\x1b[33m[docsector]\x1b[0m ${message}`)
@@ -2751,6 +2759,7 @@ function createMarkdownEndpointPlugin (projectRoot) {
       let markdownNegotiationEnabled = true
       let markdownAgentFallback = true
       let homepageByLang = null
+      let agentSearch = null
 
       const configReady = (async () => {
         try {
@@ -2761,6 +2770,7 @@ function createMarkdownEndpointPlugin (projectRoot) {
           const markdownNegotiationConfig = config.markdownNegotiation || {}
           markdownNegotiationEnabled = markdownNegotiationConfig.enabled !== false
           markdownAgentFallback = markdownNegotiationConfig.agentFallback !== false
+          agentSearch = AgentSearch.normalize(config)
 
           const sources = await resolveHomePageSources(projectRoot, config, { logPrefix: '[docsector]' })
           homepageByLang = sources.byLang
@@ -2801,6 +2811,16 @@ function createMarkdownEndpointPlugin (projectRoot) {
           return
         }
 
+        const sendMarkdown = (content, status = 200) => {
+          const searchLink = AgentSearch.link(agentSearch)
+          res.statusCode = status
+          res.setHeader('Content-Type', 'text/markdown; charset=utf-8')
+          res.setHeader('Vary', 'Accept')
+          res.setHeader('x-markdown-tokens', String(estimateMarkdownTokens(content)))
+          if (searchLink) res.setHeader('Link', searchLink)
+          res.end(content)
+        }
+
         const homepagePath = url.pathname === '/' || url.pathname === '/index.html'
         const remoteHomepage = homepageByLang?.[lang] || homepageByLang?.[defaultLang] || null
 
@@ -2810,36 +2830,34 @@ function createMarkdownEndpointPlugin (projectRoot) {
           const homepageMarkdown = homepageByLang?.[requestedLang] || homepageByLang?.[defaultLang] || null
 
           if (typeof homepageMarkdown === 'string' && homepageMarkdown.length > 0) {
-            const agentMarkdown = buildAgentMarkdown(homepageMarkdown)
-            res.setHeader('Content-Type', 'text/markdown; charset=utf-8')
-            res.setHeader('Vary', 'Accept')
-            res.setHeader('x-markdown-tokens', String(estimateMarkdownTokens(agentMarkdown)))
-            res.end(agentMarkdown)
+            sendMarkdown(AgentSearch.prepend(buildAgentMarkdown(homepageMarkdown), agentSearch))
             return
           }
         }
 
         if (homepagePath && typeof remoteHomepage === 'string' && remoteHomepage.length > 0) {
           if ((markdownNegotiationEnabled && wantsMarkdown) || (markdownAgentFallback && matchesMarkdownAgentUserAgent(req.headers['user-agent'] || ''))) {
-            const agentMarkdown = buildAgentMarkdown(remoteHomepage)
-            res.setHeader('Content-Type', 'text/markdown; charset=utf-8')
-            res.setHeader('Vary', 'Accept')
-            res.setHeader('x-markdown-tokens', String(estimateMarkdownTokens(agentMarkdown)))
-            res.end(agentMarkdown)
+            sendMarkdown(AgentSearch.prepend(buildAgentMarkdown(remoteHomepage), agentSearch))
             return
           }
         }
 
         // Explicit .md request
         if (url.pathname.endsWith('.md')) {
-          const file = resolveMarkdownFile(url.pathname, lang)
-          if (!file) return next()
+          if (url.pathname === '/404.md') {
+            sendMarkdown(AgentSearch.notFound(agentSearch), 404)
+            return
+          }
 
-          const content = buildAgentMarkdown(readFileSync(file, 'utf-8'))
-          res.setHeader('Content-Type', 'text/markdown; charset=utf-8')
-          res.setHeader('Vary', 'Accept')
-          res.setHeader('x-markdown-tokens', String(estimateMarkdownTokens(content)))
-          res.end(content)
+          const file = resolveMarkdownFile(url.pathname, lang)
+          if (!file) {
+            const publicFile = resolve(projectRoot, 'public', url.pathname.replace(/^\/+/, ''))
+            if (existsSync(publicFile)) return next()
+            sendMarkdown(AgentSearch.notFound(agentSearch), 404)
+            return
+          }
+
+          sendMarkdown(AgentSearch.prepend(buildAgentMarkdown(readFileSync(file, 'utf-8')), agentSearch))
           return
         }
 
@@ -2847,11 +2865,11 @@ function createMarkdownEndpointPlugin (projectRoot) {
         if (markdownNegotiationEnabled && wantsMarkdown) {
           const file = resolveNegotiatedFile(url.pathname, lang)
           if (file) {
-            const content = buildAgentMarkdown(readFileSync(file, 'utf-8'))
-            res.setHeader('Content-Type', 'text/markdown; charset=utf-8')
-            res.setHeader('Vary', 'Accept')
-            res.setHeader('x-markdown-tokens', String(estimateMarkdownTokens(content)))
-            res.end(content)
+            sendMarkdown(AgentSearch.prepend(buildAgentMarkdown(readFileSync(file, 'utf-8')), agentSearch))
+            return
+          }
+          if (!/^\/(?:@|src\/|node_modules\/)/.test(url.pathname)) {
+            sendMarkdown(AgentSearch.notFound(agentSearch), 404)
             return
           }
         }
@@ -2861,11 +2879,7 @@ function createMarkdownEndpointPlugin (projectRoot) {
         if (markdownAgentFallback && matchesMarkdownAgentUserAgent(ua)) {
           const file = resolveNegotiatedFile(url.pathname, lang)
           if (file) {
-            const content = buildAgentMarkdown(readFileSync(file, 'utf-8'))
-            res.setHeader('Content-Type', 'text/markdown; charset=utf-8')
-            res.setHeader('Vary', 'Accept')
-            res.setHeader('x-markdown-tokens', String(estimateMarkdownTokens(content)))
-            res.end(content)
+            sendMarkdown(AgentSearch.prepend(buildAgentMarkdown(readFileSync(file, 'utf-8')), agentSearch))
             return
           }
         }
@@ -2988,6 +3002,7 @@ function createMarkdownBuildPlugin (projectRoot) {
       const { pageEntries, versions: registryVersions } = await loadBooksRegistry(projectRoot)
       const assistantConfig = normalizeAiAssistantConfig(config)
       const feedbackConfig = normalizeFeedbackConfig(config)
+      const agentSearch = AgentSearch.normalize(config)
 
       const defaultLang = config.defaultLanguage || config.languages?.[0]?.value || 'en-US'
       const staticLangs = (config.languages || []).map(language => language?.value).filter(Boolean)
@@ -3019,8 +3034,9 @@ function createMarkdownBuildPlugin (projectRoot) {
               mkdirSync(destDir, { recursive: true })
             }
 
-            // ? agents read the FAQ as a `## FAQ` section, not raw frontmatter
-            const content = buildAgentMarkdown(readFileSync(srcFile, 'utf-8'))
+            // ? agents read the FAQ as a `## FAQ` section, not raw frontmatter;
+            //   the agent search section goes on top (copy page strips it)
+            const content = AgentSearch.prepend(buildAgentMarkdown(readFileSync(srcFile, 'utf-8')), agentSearch)
             writeFileSync(resolve(distDir, `${routePath}.${lang}.md`), content)
             if (lang === defaultLang) {
               writeFileSync(resolve(distDir, `${routePath}.md`), content)
@@ -3038,7 +3054,7 @@ function createMarkdownBuildPlugin (projectRoot) {
       for (const lang of homepageSources.langs) {
         const homepageSource = homepageSources.byLang?.[lang]
         if (typeof homepageSource !== 'string' || homepageSource.length === 0) continue
-        const homepageContent = buildAgentMarkdown(homepageSource)
+        const homepageContent = AgentSearch.prepend(buildAgentMarkdown(homepageSource), agentSearch)
 
         writeFileSync(resolve(distDir, `homepage.${lang}.md`), homepageContent)
         if (lang === homepageSources.defaultLang) {
@@ -3050,6 +3066,7 @@ function createMarkdownBuildPlugin (projectRoot) {
         console.log(`\x1b[36m[docsector]\x1b[0m Generated ${homepageCount} homepage markdown file(s)`)
       }
 
+      writeFileSync(resolve(distDir, '404.md'), AgentSearch.notFound(agentSearch))
       console.log(`\x1b[36m[docsector]\x1b[0m Generated ${count} static .md files`)
 
       // Generate per-language search content indexes (fetched on first sidebar content search)
@@ -3082,8 +3099,10 @@ function createMarkdownBuildPlugin (projectRoot) {
         const brandingVersion = config.branding?.version || ''
         const brandingDesc = config.branding?.description || `${brandingName} documentation`
 
-        let llmsIndex = `# ${brandingName}${brandingVersion ? ' ' + brandingVersion : ''}\n\n> ${brandingDesc}\n\n`
-        let llmsFull = `# ${brandingName}${brandingVersion ? ' ' + brandingVersion : ''}\n\n> ${brandingDesc}\n\n---\n\n`
+        // ? the agent search section sits right under the title and summary
+        const llmsSearch = agentSearch === null ? '' : AgentSearch.list(agentSearch)
+        let llmsIndex = `# ${brandingName}${brandingVersion ? ' ' + brandingVersion : ''}\n\n> ${brandingDesc}\n\n${llmsSearch}`
+        let llmsFull = `# ${brandingName}${brandingVersion ? ' ' + brandingVersion : ''}\n\n> ${brandingDesc}\n\n${llmsSearch}---\n\n`
 
         const llmsSections = {}
 
@@ -3140,7 +3159,8 @@ function createMarkdownBuildPlugin (projectRoot) {
 
       // Generate _headers file for Cloudflare Pages (append if exists)
       const headersPath = resolve(distDir, '_headers')
-      const headersRule = '/*.md\n  Content-Type: text/markdown; charset=utf-8\n'
+      const searchLink = AgentSearch.link(agentSearch)
+      const headersRule = `/*.md\n  Content-Type: text/markdown; charset=utf-8\n${searchLink ? `  Link: ${searchLink}\n` : ''}`
       if (existsSync(headersPath)) {
         const existing = readFileSync(headersPath, 'utf-8')
         if (!existing.includes('*.md')) {
@@ -3260,6 +3280,8 @@ function createMarkdownBuildPlugin (projectRoot) {
 const DEFAULT_LANG = ${JSON.stringify(defaultLang)}
 const MARKDOWN_ENABLED = ${markdownNegotiationEnabled ? 'true' : 'false'}
 const AGENT_FALLBACK = ${markdownAgentFallback ? 'true' : 'false'}
+const SEARCH_LINK = ${JSON.stringify(searchLink)}
+const NOT_FOUND_MARKDOWN = ${JSON.stringify(AgentSearch.notFound(agentSearch))}
 const WEB_BOT_AUTH_ENABLED = ${webBotAuthEnabled ? 'true' : 'false'}
 const WEB_BOT_AUTH_DIRECTORY_PATH = ${JSON.stringify(webBotAuthDirectoryPath)}
 const WEB_BOT_AUTH_JWKS_ENV = ${JSON.stringify(webBotAuthJwksEnv)}
@@ -3440,6 +3462,35 @@ function resolveMarkdownPath (pathname, lang) {
   return clean + '/overview.md'
 }
 
+function withSearchLink (response) {
+  if (!SEARCH_LINK || !response) return response
+  const existingLink = response.headers.get('link') || ''
+  if (existingLink.includes('rel="search"')) return response
+  const contentType = response.headers.get('content-type') || ''
+  if (!/^text\\/(?:html|markdown)\\b/i.test(contentType)) return response
+
+  const headers = new Headers(response.headers)
+  headers.append('Link', SEARCH_LINK)
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers
+  })
+}
+
+function notFoundMarkdownResponse (request, varyAccept) {
+  const headers = new Headers({
+    'Content-Type': 'text/markdown; charset=utf-8',
+    'x-markdown-tokens': String(estimateTokens(NOT_FOUND_MARKDOWN))
+  })
+  if (varyAccept) headers.set('Vary', 'Accept')
+  if (SEARCH_LINK) headers.append('Link', SEARCH_LINK)
+  return new Response(request.method === 'HEAD' ? null : NOT_FOUND_MARKDOWN, {
+    status: 404,
+    headers
+  })
+}
+
 export async function onRequest (context) {
   const { request, env, next } = context
 
@@ -3454,32 +3505,47 @@ export async function onRequest (context) {
   }
 
   if (!MARKDOWN_ENABLED) {
-    return next()
+    return withSearchLink(await next())
   }
 
   if (shouldBypass(url.pathname)) {
     return next()
   }
 
+  if (url.pathname.endsWith('.md')) {
+    if (url.pathname === '/404.md') {
+      return notFoundMarkdownResponse(request, false)
+    }
+    const assetResponse = await next()
+    if (assetResponse.status === 404) {
+      return notFoundMarkdownResponse(request, false)
+    }
+    return withSearchLink(assetResponse)
+  }
+
   const ua = request.headers.get('user-agent') || ''
   const acceptMarkdown = wantsMarkdown(request)
   const fallbackMarkdown = AGENT_FALLBACK && LLM_BOT_PATTERN.test(ua)
   if (!acceptMarkdown && !fallbackMarkdown) {
-    return next()
+    return withSearchLink(await next())
   }
 
   const lang = url.searchParams.get('lang') || DEFAULT_LANG
   const markdownPath = resolveMarkdownPath(url.pathname, lang)
   if (!markdownPath) {
-    return next()
+    return withSearchLink(await next())
   }
 
   const markdownUrl = new URL(url.toString())
   markdownUrl.pathname = markdownPath
-  const markdownRequest = new Request(markdownUrl.toString(), request)
+  const markdownRequest = new Request(markdownUrl.toString(), { headers: request.headers, method: 'GET' })
   const markdownResponse = await env.ASSETS.fetch(markdownRequest)
   if (!markdownResponse.ok) {
-    return next()
+    const fallbackResponse = await next()
+    if (fallbackResponse.status === 404) {
+      return notFoundMarkdownResponse(request, true)
+    }
+    return withSearchLink(fallbackResponse)
   }
 
   const markdown = await markdownResponse.text()
@@ -3488,6 +3554,9 @@ export async function onRequest (context) {
   const vary = headers.get('Vary')
   headers.set('Vary', vary ? vary + ', Accept' : 'Accept')
   headers.set('x-markdown-tokens', String(estimateTokens(markdown)))
+  if (SEARCH_LINK && !(headers.get('link') || '').includes('rel="search"')) {
+    headers.append('Link', SEARCH_LINK)
+  }
 
   if (request.method === 'HEAD') {
     return new Response(null, { status: markdownResponse.status, headers })
@@ -4255,6 +4324,24 @@ function createThemeBootPlugin () {
 }
 
 /**
+ * Create a Vite plugin that writes the agent search verification `<meta>` and
+ * hidden note (see src/agent-search.js) into index.html during `docsector dev`.
+ * Production builds inject after Quasar's HTML minifier (createPrerenderMetaPlugin
+ * for SPA, bin/ssr-prerender.mjs for SSR) so attribute quotes are never stripped.
+ */
+function createAgentSearchPlugin (projectRoot) {
+  return {
+    name: 'docsector-agent-search',
+    apply: 'serve',
+    async transformIndexHtml (html) {
+      const configUrl = pathToFileURL(resolve(projectRoot, 'docsector.config.js')).href
+      const { default: config } = await import(configUrl)
+      return AgentSearch.inject(html, AgentSearch.normalize(config))
+    }
+  }
+}
+
+/**
  * Create a Vite plugin that emits `version.json` into the build output.
  *
  * The file carries the same build ID that `extendViteConf` bakes into the
@@ -4396,6 +4483,7 @@ export function createQuasarConfig (options = {}) {
         createVersionFilePlugin(projectRoot, buildId),
         createThemeBootPlugin(),
         createStaleEntryReloadPlugin(buildId),
+        createAgentSearchPlugin(projectRoot),
         ...vitePlugins
       ],
 
