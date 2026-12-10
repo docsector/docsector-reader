@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { babelParse, walk } from 'vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 
-import { list } from '../src/document-headers.js'
+import { list, merge } from '../src/document-headers.js'
 
 const compact = (value) => String(value ?? '').replace(/\s+/g, '')
 
@@ -50,5 +50,49 @@ describe('both prerenderers write the header rules for every written document', 
     expect(callsOf('bin/ssr-prerender.mjs', 'DocumentHeaders', 'list')).toEqual([
       ['routes.flatMap((route)=>route.basePath?[route.routePath,route.basePath]:[route.routePath])']
     ])
+  })
+
+  it('both prerenderers merge into existing _headers blocks instead of appending duplicate path blocks', () => {
+    expect(callsOf('src/quasar.factory.js', 'DocumentHeaders', 'merge')).toHaveLength(1)
+    expect(callsOf('bin/ssr-prerender.mjs', 'DocumentHeaders', 'merge')).toHaveLength(1)
+  })
+})
+
+describe('DocumentHeaders.merge', () => {
+  it('stacks Link lines onto an existing path block and replaces Cache-Control', () => {
+    const existing = [
+      '/',
+      '  Link: </>; rel="service-doc"',
+      '  Cache-Control: no-store',
+      '',
+      '/version.json',
+      '  Cache-Control: no-cache'
+    ].join('\n')
+
+    const merged = merge(existing, [
+      ['/', [
+        '  Link: <https://search.example/ask>; rel="search"; type="text/plain"; title="Search"',
+        '  Cache-Control: public, max-age=0, must-revalidate'
+      ]],
+      ['/guide/*', [
+        '  Link: <https://search.example/ask>; rel="search"; type="text/plain"; title="Search"',
+        '  Cache-Control: public, max-age=0, must-revalidate'
+      ]]
+    ])
+
+    expect(merged).toBe([
+      '/',
+      '  Link: </>; rel="service-doc"',
+      '  Link: <https://search.example/ask>; rel="search"; type="text/plain"; title="Search"',
+      '  Cache-Control: public, max-age=0, must-revalidate',
+      '',
+      '/version.json',
+      '  Cache-Control: no-cache',
+      '',
+      '/guide/*',
+      '  Link: <https://search.example/ask>; rel="search"; type="text/plain"; title="Search"',
+      '  Cache-Control: public, max-age=0, must-revalidate',
+      ''
+    ].join('\n'))
   })
 })
