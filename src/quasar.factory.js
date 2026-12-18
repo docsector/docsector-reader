@@ -2842,8 +2842,12 @@ function createMarkdownEndpointPlugin (projectRoot) {
           }
         }
 
-        // Explicit .md request
-        if (url.pathname.endsWith('.md')) {
+        const isViteModule = /^\/(?:@|src\/|node_modules\/)/.test(url.pathname) ||
+          url.searchParams.has('raw') ||
+          url.searchParams.has('import')
+
+        // Explicit .md request (skip Vite module imports such as /src/pages/*.md?import&raw)
+        if (url.pathname.endsWith('.md') && !isViteModule) {
           if (url.pathname === '/404.md') {
             sendMarkdown(AgentSearch.notFound(agentSearch), 404)
             return
@@ -2868,7 +2872,7 @@ function createMarkdownEndpointPlugin (projectRoot) {
             sendMarkdown(AgentSearch.prepend(buildAgentMarkdown(readFileSync(file, 'utf-8')), agentSearch))
             return
           }
-          if (!/^\/(?:@|src\/|node_modules\/)/.test(url.pathname)) {
+          if (!isViteModule) {
             sendMarkdown(AgentSearch.notFound(agentSearch), 404)
             return
           }

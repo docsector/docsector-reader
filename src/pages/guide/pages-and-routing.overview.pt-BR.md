@@ -42,7 +42,7 @@ No manual atual, é comum manter referências centrais de UI sob `/basic`, bloco
 
 ### Chips de versão
 
-O chip de uma página no menu é calculado a partir de `version` e `updated` contra a última versão lançada da documentação — a maior entrada do seletor de versões que está lançada (veja `branding.versions` em Configuração: uma entrada com `released: false` ou status `draft`/`preview` não conta). Um chip dura a minor inteira (`X.Y`): uma página lançada ou atualizada na v2.1.0 o mantém em todos os releases v2.1.x e o perde na v2.2.0. Um release que ainda não saiu — um patch mais novo, ou a versão final de um prerelease lançado (a v2.2.0 enquanto a v2.2.0-beta.1 é a última) — conta como futuro (as tags de prerelease seguem a precedência do SemVer, sem diferenciar maiúsculas):
+O chip de uma página — exibido no menu e inline ao lado do título da página (`h1`) — é calculado a partir de `version` e `updated` contra a última versão lançada da documentação — a maior entrada do seletor de versões que está lançada (veja `branding.versions` em Configuração: uma entrada com `released: false` ou status `draft`/`preview` não conta). Um chip dura a minor inteira (`X.Y`): uma página lançada ou atualizada na v2.1.0 o mantém em todos os releases v2.1.x e o perde na v2.2.0. Um release que ainda não saiu — um patch mais novo, ou a versão final de um prerelease lançado (a v2.2.0 enquanto a v2.2.0-beta.1 é a última) — conta como futuro (as tags de prerelease seguem a precedência do SemVer, sem diferenciar maiúsculas):
 
 | A página… | Chip |
 |---|---|

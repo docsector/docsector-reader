@@ -156,6 +156,7 @@ describe('AgentSearch integration seams', () => {
     expect(factory).toContain('AgentSearch.list(')
     expect(factory).toContain('AgentSearch.link(')
     expect(factory).toContain("method: 'GET'")
+    expect(factory).toContain("if (url.pathname.endsWith('.md') && !isViteModule)")
 
     expect(ssrPrerender).toContain('AgentSearch.inject(')
     expect(ssrPrerender).toContain('AgentSearch.link(')

@@ -101,6 +101,30 @@ describe('page version chip — component wiring', () => {
     })
   })
 
+  it('DH1 shows the page version chip inline from route.meta', () => {
+    const descriptor = sfc('DH1.vue')
+    const script = descriptor.scriptSetup.content
+
+    expect(script).toContain("import { versions } from 'virtual:docsector-books'")
+    expect(script).toContain('const released = latestReleased(versions)')
+    expect(script).toContain('describePageStatus(route.meta, released)')
+    expect(script).toContain('tooltip: t(chip.tooltip, { version: chip.version })')
+
+    const h1 = find(descriptor.template.ast, node => node.tag === 'h1')
+    const badge = find(h1, node => node.tag === 'q-badge')
+    const tooltip = find(badge, node => node.tag === 'q-tooltip')
+
+    expect(bindings(badge)).toEqual({
+      'text-color': 'pageStatus.textColor',
+      color: 'pageStatus.color',
+      label: 'pageStatus.label'
+    })
+    expect(badge.props.some(prop => prop.type === 6 && prop.name === 'align' && prop.value?.content === 'middle')).toBe(true)
+    expect(tooltip).not.toBeNull()
+    expect(find(descriptor.template.ast, node => node.tag === 'template' && node.props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'pageStatus'))).not.toBeNull()
+    expect(descriptor.template.content).toContain('{{ pageStatus.tooltip }}')
+  })
+
   it('DMenu lists the versions in development above the selector entries', () => {
     const script = sfc('DMenu.vue').scriptSetup.content
 

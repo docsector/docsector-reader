@@ -1,10 +1,13 @@
 <script setup>
 import { computed, onMounted, onUpdated } from 'vue'
+import { useRoute } from 'vue-router'
 import { useStore } from 'vuex'
 import { useI18n } from "vue-i18n";
 
+import { versions } from 'virtual:docsector-books'
 import useNavigator from '../composables/useNavigator'
 import { pageTitleI18nPath } from '../i18n/path'
+import { describe as describePageStatus, latest as latestReleased } from './page-version-status.js'
 
 const props = defineProps({
   id: {
@@ -13,6 +16,7 @@ const props = defineProps({
   }
 })
 
+const route = useRoute()
 const store = useStore()
 const { register, navigate } = useNavigator()
 const { t } = useI18n()
@@ -29,6 +33,18 @@ const heading = computed(() => {
   return h
 })
 
+// ? Latest released docs version: the chips compare each page against it
+const released = latestReleased(versions)
+
+// @ The chip the page earns from its release facts (or its manual draft/empty status)
+const pageStatus = computed(() => {
+  const chip = describePageStatus(route.meta, released)
+
+  return chip === null
+    ? null
+    : { ...chip, label: t(chip.label), tooltip: t(chip.tooltip, { version: chip.version }) }
+})
+
 onMounted(() => {
   register(props.id)
 })
@@ -39,5 +55,15 @@ onUpdated(() => {
 </script>
 
 <template>
-<h1 :id="id" @click="navigate(id)" v-html="heading"></h1>
+<h1 :id="id" class="d-h1" @click="navigate(id)">
+  <span v-html="heading"></span><template v-if="pageStatus">{{ ' ' }}<q-badge
+    class="d-h1__status"
+    align="middle"
+    :text-color="pageStatus.textColor"
+    :color="pageStatus.color"
+    :label="pageStatus.label"
+  >
+    <q-tooltip :hide-delay="3">{{ pageStatus.tooltip }}</q-tooltip>
+  </q-badge></template>
+</h1>
 </template>

@@ -42,7 +42,7 @@ In the current manual, it is common to keep core UI references under `/basic`, e
 
 ### Version chips
 
-The menu chip of a page is computed from `version` and `updated` against the latest released version of the docs — the highest entry of the version selector that is released (see `branding.versions` in Configuration: an entry with `released: false` or a `draft`/`preview` status does not count). A chip lasts for its whole minor (`X.Y`): a page shipped or updated in v2.1.0 keeps it through every v2.1.x release and loses it at v2.2.0. A release not out yet — a newer patch, or the final of a released prerelease (v2.2.0 while v2.2.0-beta.1 is the latest) — counts as a future one (prerelease tags follow SemVer precedence, ignoring letter case):
+The chip of a page — shown in the menu and inline beside the page title (`h1`) — is computed from `version` and `updated` against the latest released version of the docs — the highest entry of the version selector that is released (see `branding.versions` in Configuration: an entry with `released: false` or a `draft`/`preview` status does not count). A chip lasts for its whole minor (`X.Y`): a page shipped or updated in v2.1.0 keeps it through every v2.1.x release and loses it at v2.2.0. A release not out yet — a newer patch, or the final of a released prerelease (v2.2.0 while v2.2.0-beta.1 is the latest) — counts as a future one (prerelease tags follow SemVer precedence, ignoring letter case):
 
 | The page… | Chip |
 |---|---|
