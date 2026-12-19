@@ -43,9 +43,9 @@ describe('code font sizing', () => {
 
     expect(css).toMatch(/\.source-code \.code\{[^}]*--d-code-line-height:\s*1\.46em[^}]*font-size:\.?9em[^}]*text-size-adjust:100%/)
     expect(css).toMatch(/\.source-code \.code \.lines\{[^}]*line-height:var\(--d-code-line-height\)/)
-    expect(css).toMatch(/\.source-code \.code \.lines a\{[^}]*min-height:var\(--d-code-line-height\)/)
-    expect(css).not.toMatch(/\.source-code \.code \.lines a\{[^}]*font-size:90%/)
-    expect(css).toMatch(/\.source-code \.code \.lines a>span\{[^}]*font-size:90%\s*!important/)
+    expect(css).toMatch(/\.source-code \.code \.lines a\{[^}]*font-size:90%\s*!important/)
+    expect(css).not.toMatch(/\.source-code \.code \.lines a\{[^}]*(?:min-height|line-height):/)
+    expect(css).not.toMatch(/\.source-code \.code \.lines a>span\{/)
     expect(css).toMatch(/\.source-code \.code pre\{[^}]*font-size:1em[^}]*line-height:var\(--d-code-line-height\)/)
     expect(css).toMatch(/\.source-code \.code pre>code\{[^}]*font-size:1em/)
     expect(css).toMatch(/@media\(max-width:\s*600px\)\{\.source-code \.code\{font-size:\.?82em\}\}/)

@@ -598,14 +598,15 @@ function printToLetter(number) {
       user-select: none
       line-height: var(--d-code-line-height)
 
+      // ? Keep 90% on <a> itself (not only on > span) so the strut and digit share
+      //   one font-size: mixing 100% and 90% inside one line box adds ~0.35px/line
+      //   of baseline-rounding drift on high-DPR mobile screens. Because
+      //   --d-code-line-height is a length (em), <a> inherits .lines' exact computed px.
       a
         display: block
-        min-height: var(--d-code-line-height)
+        font-size: 90% !important
         white-space: nowrap
         padding: 0 3px
-
-        > span
-          font-size: 90% !important
 
         &:hover
           i
