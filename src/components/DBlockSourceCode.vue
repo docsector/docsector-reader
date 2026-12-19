@@ -579,7 +579,11 @@ function printToLetter(number) {
       max-width: 100%
 
   .code
+    --d-code-line-height: 1.46em
     font-family: "Fira Code Nerd Font", "Fira Code", "JetBrains Mono", Consolas, Menlo, "DejaVu Sans Mono", "Liberation Mono", monospace !important
+    font-size: 0.9em
+    -webkit-text-size-adjust: 100%
+    text-size-adjust: 100%
     position: relative
     border: 0
     border-radius: 0
@@ -592,14 +596,16 @@ function printToLetter(number) {
       float: left
       -webkit-user-select: none
       user-select: none
-      line-height: 19px
+      line-height: var(--d-code-line-height)
 
       a
         display: block
-        font-size: 90% !important
-        min-height: 19px
+        min-height: var(--d-code-line-height)
         white-space: nowrap
         padding: 0 3px
+
+        > span
+          font-size: 90% !important
 
         &:hover
           i
@@ -614,18 +620,20 @@ function printToLetter(number) {
 
     pre
       font-family: "Fira Code Nerd Font", "Fira Code", "JetBrains Mono", Consolas, Menlo, "DejaVu Sans Mono", "Liberation Mono", monospace !important
+      font-size: 1em
       display: flex
       margin: 0
       border: 0
       padding: 10px
       white-space: pre
-      line-height: 19px
+      line-height: var(--d-code-line-height)
       word-wrap: normal
       overflow: auto
       overflow-y: hidden
 
       > code
         font-family: "Fira Code Nerd Font", "Fira Code", "JetBrains Mono", Consolas, Menlo, "DejaVu Sans Mono", "Liberation Mono", monospace !important
+        font-size: 1em
         display: block
         padding: 0
 
@@ -777,4 +785,8 @@ function printToLetter(number) {
 
       .token.entity
         cursor: help
+
+  @media (max-width: 600px)
+    .code
+      font-size: 0.82em
 </style>
