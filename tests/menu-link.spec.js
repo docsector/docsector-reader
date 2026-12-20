@@ -283,3 +283,79 @@ describe('MenuLink.check', () => {
     expect(mismatches).toEqual([])
   })
 })
+
+describe('MenuLink with Phase 1 i18n route tables (prefix_except_default and prefix)', () => {
+  const createPrefixExceptDefaultRouter = () => createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      pageRecord('/guide/getting-started', 'guide', ['overview'], { locale: 'en-US', localePrefix: '' }),
+      pageRecord('/sponsors', 'sponsors', ['overview', 'showcase'], { menu: { hidden: true }, locale: 'en-US', localePrefix: '' }),
+      pageRecord('/pt/guide/getting-started', 'guide', ['overview'], { locale: 'pt-BR', localePrefix: '/pt' }),
+      pageRecord('/pt/sponsors', 'sponsors', ['overview', 'showcase'], { menu: { hidden: true }, locale: 'pt-BR', localePrefix: '/pt' }),
+      { path: '/', component: Empty, meta: { book: 'home', isHomeRoute: true, locale: 'en-US', localePrefix: '' }, children: [{ path: '', component: Empty }] },
+      { path: '/home', redirect: '/' },
+      { path: '/pt', component: Empty, meta: { book: 'home', isHomeRoute: true, locale: 'pt-BR', localePrefix: '/pt' }, children: [{ path: '', component: Empty }] },
+      { path: '/pt/home', redirect: '/pt/' },
+      { path: '/:catchAll(.*)*', component: Empty, meta: { menu: {} }, children: [{ path: '', component: Empty }] }
+    ]
+  })
+
+  const createAllPrefixedRouter = () => createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      pageRecord('/en/guide/getting-started', 'guide', ['overview'], { locale: 'en-US', localePrefix: '/en' }),
+      pageRecord('/en/sponsors', 'sponsors', ['overview', 'showcase'], { menu: { hidden: true }, locale: 'en-US', localePrefix: '/en' }),
+      pageRecord('/pt/guide/getting-started', 'guide', ['overview'], { locale: 'pt-BR', localePrefix: '/pt' }),
+      pageRecord('/pt/sponsors', 'sponsors', ['overview', 'showcase'], { menu: { hidden: true }, locale: 'pt-BR', localePrefix: '/pt' }),
+      { path: '/en', component: Empty, meta: { book: 'home', isHomeRoute: true, locale: 'en-US', localePrefix: '/en' }, children: [{ path: '', component: Empty }] },
+      { path: '/en/home', redirect: '/en/' },
+      { path: '/pt', component: Empty, meta: { book: 'home', isHomeRoute: true, locale: 'pt-BR', localePrefix: '/pt' }, children: [{ path: '', component: Empty }] },
+      { path: '/pt/home', redirect: '/pt/' },
+      { path: '/', redirect: '/en/' },
+      { path: '/home', redirect: '/en/' },
+      { path: '/:catchAll(.*)*', component: Empty, meta: { menu: {} }, children: [{ path: '', component: Empty }] }
+    ]
+  })
+
+  it('resolves /home redirect records as internal links under prefix_except_default', () => {
+    const router = createPrefixExceptDefaultRouter()
+
+    expect(resolve('/', router)).toEqual({ to: '/' })
+    expect(resolve('/home', router)).toEqual({ to: '/home' })
+    expect(resolve('/pt/home', router)).toEqual({ to: '/pt/home' })
+    expect(resolve('/sponsors/', router)).toEqual({ to: '/sponsors/' })
+    expect(resolve('/pt/sponsors/', router)).toEqual({ to: '/pt/sponsors/' })
+    expect(resolve('/sponsor.html', router)).toEqual({ href: '/sponsor.html', target: '_blank' })
+  })
+
+  it('resolves unprefixed config links and cross-book shortcuts under strategy: prefix', async () => {
+    const router = createAllPrefixedRouter()
+
+    expect(resolve('/sponsors/', router)).toEqual({ to: '/sponsors/' })
+    expect(resolve('/sponsors/overview/', router)).toEqual({ to: '/sponsors/overview/' })
+    expect(resolve('/guide/getting-started/overview/', router)).toEqual({ to: '/guide/getting-started/overview/' })
+    expect(resolve('/', router)).toEqual({ to: '/' })
+    expect(resolve('/home', router)).toEqual({ to: '/home' })
+    expect(resolve('/sponsor.html', router)).toEqual({ href: '/sponsor.html', target: '_blank' })
+    expect(resolve('/nowhere/overview/', router)).toEqual({ href: '/nowhere/overview/', target: '_blank' })
+
+    expect(cross({ book: 'manual', localePrefix: '/en', link: { to: '/sponsors/' } }, router)).toBe('sponsors')
+    expect(cross({ book: 'manual', localePrefix: '/pt', link: { to: '/guide/getting-started/overview/' } }, router)).toBe('guide')
+    expect(cross({ book: 'manual', localePrefix: '/en', link: { to: '/' } }, router)).toBe('home')
+    expect(cross({ book: 'guide', localePrefix: '/en', link: { to: '/guide/getting-started/overview/' } }, router)).toBeNull()
+
+    await router.push('/en/sponsors/showcase/')
+    await router.isReady()
+    expect(check('/en/sponsors/', router.currentRoute.value, router)).toBe(true)
+    expect(check('/sponsors/', router.currentRoute.value, router)).toBe(true)
+    expect(check('/pt/sponsors/', router.currentRoute.value, router)).toBe(false)
+
+    // Active home check on non-default /pt/ home under strategy: 'prefix'
+    await router.push('/pt/')
+    await router.isReady()
+    expect(check('/', router.currentRoute.value, router)).toBe(true)
+    expect(check('/home', router.currentRoute.value, router)).toBe(true)
+    expect(check('/pt/', router.currentRoute.value, router)).toBe(true)
+    expect(check('/en/', router.currentRoute.value, router)).toBe(false)
+  })
+})

@@ -10,6 +10,7 @@ import gitDates from 'virtual:docsector-git-dates'
 import { versions } from 'virtual:docsector-books'
 import * as AgentSearch from '../agent-search.js'
 import { pageValueI18nPath } from '../i18n/path'
+import { normalizeLocaleRouting, stripLocalePrefix } from '../i18n/routing'
 import { useSsrSafeDark } from '../composables/useSsrSafeDark'
 import { latest as latestReleased, timeline } from './page-version-status.js'
 
@@ -19,6 +20,7 @@ const darkActive = useSsrSafeDark()
 const store = useStore()
 const route = useRoute()
 const { t, tm, locale } = useI18n()
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
 
 const copied = ref(false)
 
@@ -96,13 +98,24 @@ const rawMarkdown = computed(() => {
     .replace(/&amp;/g, '&')
 })
 
+const canonicalRoutePath = computed(() => {
+  return stripLocalePrefix(route.path, localeRouting).replace(/\/+$/, '')
+})
+
+const origin = () => {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin
+  }
+  return String(docsectorConfig.siteUrl || '').replace(/\/+$/g, '')
+}
+
 // : The static .md twins emitted at build — current locale first, default last
 const markdownFetchURLs = computed(() => {
   if (store.state.page.base === 'home') {
     return [`/homepage.${locale.value}.md`, '/homepage.md']
   }
 
-  const path = route.path.replace(/\/+$/, '')
+  const path = canonicalRoutePath.value
   return [`${path}.${locale.value}.md`, `${path}.md`]
 })
 
@@ -115,20 +128,30 @@ const markdownURL = computed(() => {
       return homePage.remoteReadmeUrl
     }
 
-    return `/Homepage.${locale.value}.md`
+    return locale.value !== localeRouting.defaultLocale
+      ? `/homepage.${locale.value}.md`
+      : '/homepage.md'
   }
 
-  const path = route.path.replace(/\/+$/, '')
-  return `${path}.md`
+  const path = canonicalRoutePath.value
+  return locale.value !== localeRouting.defaultLocale
+    ? `${path}.${locale.value}.md`
+    : `${path}.md`
 })
 
 const fullMarkdownURL = computed(() => {
   if (store.state.page.base === 'home') {
-    return `${window.location.origin}/Homepage.${locale.value}.md`
+    const file = locale.value !== localeRouting.defaultLocale
+      ? `/homepage.${locale.value}.md`
+      : '/homepage.md'
+    return `${origin()}${file}`
   }
 
-  const path = route.path.replace(/\/+$/, '')
-  return `${window.location.origin}${path}.md`
+  const path = canonicalRoutePath.value
+  const file = locale.value !== localeRouting.defaultLocale
+    ? `${path}.${locale.value}.md`
+    : `${path}.md`
+  return `${origin()}${file}`
 })
 
 const chatSourceURL = computed(() => {
@@ -140,7 +163,7 @@ const chatSourceURL = computed(() => {
   const isRemoteHome = homePage.source === 'remote-readme' && typeof homePage.remoteReadmeUrl === 'string' && homePage.remoteReadmeUrl.length > 0
 
   if (isRemoteHome) {
-    return `${window.location.origin}/`
+    return `${origin()}/`
   }
 
   return fullMarkdownURL.value

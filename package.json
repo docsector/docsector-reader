@@ -1,6 +1,6 @@
 {
   "name": "@docsector/docsector-reader",
-  "version": "4.33.2",
+  "version": "4.34.0",
   "description": "A documentation rendering engine built with Vue 3, Quasar v2 and Vite. Transform Markdown into beautiful, navigable documentation sites.",
   "productName": "Docsector Reader",
   "author": "Rodrigo de Araujo Vieira",
@@ -15,6 +15,7 @@
     "./quasar-factory": "./src/quasar.factory.js",
     "./web-bot-auth": "./src/web-bot-auth/index.js",
     "./i18n": "./src/i18n/helpers.js",
+    "./i18n/routing": "./src/i18n/routing.js",
     "./boot/store": "./src/boot/store.js",
     "./boot/QZoom": "./src/boot/QZoom.js",
     "./boot/i18n": "./src/boot/i18n.js",

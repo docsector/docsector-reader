@@ -80,6 +80,77 @@ describe('resolveHomePageSources', () => {
     expect(sources.byLang['en-US']).toContain('# Local Title')
     expect(sources.byLang['pt-BR']).toContain('# Local Title')
   })
+
+  it('extracts per-locale frontmatter title, seoTitle and desc from local Homepage files with config fallback', async () => {
+    const projectRoot = createProjectRoot()
+    roots.push(projectRoot)
+    writeHomepage(projectRoot, 'en-US', [
+      '---',
+      'title: Documentation',
+      'seoTitle: Bootgly — High-Performance PHP Framework Documentation',
+      'desc: Official guides, API manual and cookbook for Bootgly.',
+      '---',
+      '',
+      '# Bootgly',
+      ''
+    ].join('\n'))
+    writeHomepage(projectRoot, 'pt-BR', [
+      '---',
+      'seoTitle: Bootgly — Documentação Oficial do Framework PHP',
+      'desc: Guias oficiais, manual de API e cookbook do Bootgly.',
+      '---',
+      '',
+      '# Bootgly',
+      ''
+    ].join('\n'))
+
+    const sources = await resolveHomePageSources(projectRoot, buildConfig({
+      source: 'local',
+      title: { 'pt-BR': 'Documentação' }
+    }), { logPrefix: '[test]' })
+
+    expect(sources.metaByLang).toEqual({
+      'en-US': {
+        title: 'Documentation',
+        seoTitle: 'Bootgly — High-Performance PHP Framework Documentation',
+        description: 'Official guides, API manual and cookbook for Bootgly.'
+      },
+      'pt-BR': {
+        title: 'Documentação',
+        seoTitle: 'Bootgly — Documentação Oficial do Framework PHP',
+        description: 'Guias oficiais, manual de API e cookbook do Bootgly.'
+      }
+    })
+  })
+
+  it('does not let fallback default-locale Homepage frontmatter overwrite explicit secondary-locale config', async () => {
+    const projectRoot = createProjectRoot()
+    roots.push(projectRoot)
+    writeHomepage(projectRoot, 'en-US', [
+      '---',
+      'seoTitle: English Home Title',
+      'desc: English home description.',
+      '---',
+      '',
+      '# Bootgly',
+      ''
+    ].join('\n'))
+
+    const sources = await resolveHomePageSources(projectRoot, buildConfig({
+      source: 'local',
+      description: {
+        'pt-BR': 'Descrição explícita em português.'
+      }
+    }), { logPrefix: '[test]' })
+
+    expect(sources.metaByLang['en-US']).toEqual({
+      seoTitle: 'English Home Title',
+      description: 'English home description.'
+    })
+    expect(sources.metaByLang['pt-BR']).toEqual({
+      description: 'Descrição explícita em português.'
+    })
+  })
 })
 
 describe('usesRemoteReadmeHomeContent', () => {

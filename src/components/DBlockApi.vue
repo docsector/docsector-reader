@@ -2,8 +2,11 @@
 import { computed, ref, watch } from 'vue'
 import { mdiClose, mdiMagnify } from '@quasar/extras/mdi-v7'
 import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
+import docsectorConfig from 'docsector.config.js'
 
 import DBlockApiEntry from './DBlockApiEntry.js'
+import { localizeDocHref, normalizeLocaleRouting } from '../i18n/routing'
 import {
   createApiBlockModel,
   defaultInnerTabName,
@@ -13,6 +16,8 @@ import {
 
 const BASE_URL = import.meta.env.BASE_URL || '/'
 const router = useRouter()
+const { locale } = useI18n()
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
 
 defineOptions({
   name: 'DBlockApi'
@@ -64,7 +69,7 @@ const docsLink = computed(() => {
     return ''
   }
 
-  return apiModel.value.docsLink
+  return localizeDocHref(apiModel.value.docsLink, locale.value, localeRouting)
 })
 
 watch(tabsList, (tabs) => {

@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 
-import { namespacedLabelI18nPath, routeTitleI18nPath } from '../i18n/path'
+import { buildI18nPath, namespacedLabelI18nPath, routeTitleI18nPath } from '../i18n/path'
 import * as MenuLink from './menu-link.js'
 import { menuSeparatorClass, normalizeMenuSeparators } from './menu-separators'
 import { describe as describePageStatus, latest as latestReleased } from './page-version-status.js'
@@ -45,11 +45,20 @@ const separators = computed(() => normalizeMenuSeparators(props.subitem?.meta?.m
 const crossBook = computed(() => MenuLink.cross(props.subitem?.meta, $router))
 
 const getMenuItemLabel = (item) => {
-  if (!item?.path) {
+  if (!item) {
     return ''
   }
 
-  return t(routeTitleI18nPath(item.path))
+  if (Array.isArray(item.meta?.i18nSegments) && item.meta.i18nSegments.length > 0) {
+    return t(buildI18nPath('_', ...item.meta.i18nSegments, '_'))
+  }
+
+  const routePath = item.meta?.canonicalPath || item.path
+  if (!routePath) {
+    return ''
+  }
+
+  return t(routeTitleI18nPath(routePath))
 }
 
 const getMenuItemSubheader = (meta = {}) => {
@@ -97,28 +106,34 @@ const getMenuItemTo = (path) => {
   return getMenuItemTargetPath(path)
 }
 
-const onMenuItemClick = (event, path, currentSubpage) => {
-  const currentPath = `${path}${currentSubpage}`
-  if (!isMenuItemActive(currentPath)) {
+const onMenuItemClick = (event, navigate, path, currentSubpage) => {
+  // ? Let Cmd/Ctrl/Shift/Alt or middle-clicks open in a new tab/window natively
+  if (event && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || (event.button !== undefined && event.button !== 0))) {
     return
   }
 
-  event?.preventDefault?.()
-  event?.stopPropagation?.()
+  const currentPath = `${path}${currentSubpage}`
+  if (isMenuItemActive(currentPath)) {
+    event?.preventDefault?.()
+    event?.stopPropagation?.()
 
-  if ($route.hash) {
-    $router.replace({ path: $route.path, hash: '' })
+    if ($route.hash) {
+      $router.replace({ path: $route.path, hash: '' })
+    }
+    return
   }
+
+  return navigate(event)
 }
 </script>
 
 <template>
 <!-- Menu Separator - Subheader -->
-<q-item-section v-if="subitem?.meta?.menu?.subheader" class="subheader-section">
-  <q-item-label class="label subheader" header>
+<div v-if="subitem?.meta?.menu?.subheader" class="subheader-section">
+  <div class="label subheader q-item__label q-item__label--header">
     {{ getMenuItemSubheader(subitem.meta) }}
-  </q-item-label>
-</q-item-section>
+  </div>
+</div>
 
 <!-- Menu Separator - line above the item -->
 <div v-if="separators.lineTop" role="none">
@@ -128,34 +143,40 @@ const onMenuItemClick = (event, path, currentSubpage) => {
   />
 </div>
 
-<q-item
+<router-link
   v-if="subitem?.path"
   :to="getMenuItemTo(subitem.path)"
-  :active="isMenuItemActive(subitem.path + subpage)"
-  :class="{ 'd-menu-item--active': isMenuItemActive(subitem.path + subpage) }"
-  clickable
-  role="link"
-  @click="onMenuItemClick($event, subitem.path, subpage)"
-  v-show="founds[subitem.path] || !founds"
+  custom
+  v-slot="{ href, navigate }"
 >
-  <q-item-section side>
-    <q-icon v-if="subitem?.meta?.icon" :name="subitem.meta.icon" />
-  </q-item-section>
-  <q-item-section>
-    {{ getMenuItemLabel(subitem) }}
-  </q-item-section>
-  <q-item-section class="page-status" v-if="pageStatus" side>
-    <q-badge
-      :text-color="pageStatus.textColor"
-      :color="pageStatus.color"
-      :label="pageStatus.label"
-    />
-    <q-tooltip :hide-delay="3">{{ pageStatus.tooltip }}</q-tooltip>
-  </q-item-section>
-  <q-item-section v-if="crossBook" class="d-menu-item__cross" side>
-    <q-icon name="arrow_forward" size="xs" />
-  </q-item-section>
-</q-item>
+  <a
+    :href="href"
+    class="d-menu-item"
+    :class="{
+      'd-menu-item--active q-router-link--active': isMenuItemActive(subitem.path + subpage)
+    }"
+    @click="onMenuItemClick($event, navigate, subitem.path, subpage)"
+    v-show="founds[subitem.path] || !founds"
+  >
+    <span v-if="subitem?.meta?.icon" class="d-menu-item__icon">
+      <q-icon :name="subitem.meta.icon" />
+    </span>
+    <span class="d-menu-item__label">
+      {{ getMenuItemLabel(subitem) }}
+    </span>
+    <span v-if="pageStatus" class="d-menu-item__status page-status">
+      <q-badge
+        :text-color="pageStatus.textColor"
+        :color="pageStatus.color"
+        :label="pageStatus.label"
+      />
+      <q-tooltip :hide-delay="3">{{ pageStatus.tooltip }}</q-tooltip>
+    </span>
+    <span v-if="crossBook" class="d-menu-item__cross">
+      <q-icon name="arrow_forward" size="xs" />
+    </span>
+  </a>
+</router-link>
 
 <!-- Menu Separator - line below the item -->
 <div v-if="separators.lineBottom" role="none">
@@ -167,8 +188,74 @@ const onMenuItemClick = (event, path, currentSubpage) => {
 </template>
 
 <style lang="sass">
+.d-menu-item
+  display: flex
+  align-items: center
+  gap: 12px
+  min-height: 45px
+  padding: 8px 12px
+  margin-bottom: 2px
+  color: inherit
+  text-decoration: none
+  background-color: rgba(0, 0, 0, var(--d-menu-item-opacity, 0.015))
+  transition: background-color 0.2s ease
+
+  &:hover
+    background-color: rgba(0, 0, 0, 0.09)
+
+  &:focus-visible
+    outline: 2px solid var(--q-primary)
+    outline-offset: -2px
+
+  &__icon
+    display: inline-flex
+    align-items: center
+    justify-content: center
+    flex: 0 0 auto
+    color: rgba(0, 0, 0, 0.54)
+    font-size: 24px
+
+  &__label
+    flex: 1 1 auto
+    min-width: 0
+    line-height: 1.3
+
+  &__status,
+  &__cross
+    display: inline-flex
+    align-items: center
+    flex: 0 0 auto
+
 .d-menu-item--active
   cursor: pointer
   user-select: none
   -webkit-user-select: none
+  color: black
+  background-color: rgba(189, 189, 189, 0.7)
+
+  &:hover
+    background-color: rgba(189, 189, 189, 0.7)
+
+  .d-menu-item__icon
+    color: black
+
+body.body--dark
+  .d-menu-item
+    background-color: rgba(255, 255, 255, var(--d-menu-item-opacity, 0.03))
+
+    &:hover
+      background-color: rgba(255, 255, 255, 0.12)
+
+    &__icon
+      color: rgba(255, 255, 255, 0.7)
+
+  .d-menu-item--active
+    color: #fff
+    background-color: rgba(255, 255, 255, 0.16)
+
+    &:hover
+      background-color: rgba(255, 255, 255, 0.16)
+
+    .d-menu-item__icon
+      color: #fff
 </style>

@@ -31,7 +31,7 @@
             </q-item-section>
             <q-item-section>
               <q-select
-                v-model="settings.general.language.default" :options="settings.general.language.options"
+                :model-value="locale" :options="settings.general.language.options"
                 stack-label dense outlined
                 emit-value map-options
                 :label="$t('settings.general.language._')"
@@ -133,6 +133,8 @@ import { setupUpdateCheck } from './composables/useUpdateCheck'
 import { loadPersistedAssistantLayout } from './store/Layout'
 import { setupWebMcp } from './composables/useWebMcp'
 import { fromDarkValue, persistTheme, toDarkValue } from './theme.js'
+import { normalizeLocaleRouting, switchLocalePath } from './i18n/routing'
+import { loadRouteSources } from './i18n/sources'
 
 defineOptions({ name: 'App' })
 
@@ -141,6 +143,7 @@ const store = useStore()
 const { locale, t } = useI18n()
 const router = useRouter()
 const route = useRoute()
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
 
 let cleanupWebMcp = null
 let cleanupUpdateCheck = null
@@ -148,7 +151,6 @@ let cleanupUpdateCheck = null
 const settings = reactive({
   general: {
     language: {
-      default: $q.localStorage.getItem('setting.language'),
       options: docsectorConfig.languages || [
         {
           image: '/images/flags/united-states-of-america.png',
@@ -164,6 +166,23 @@ const settings = reactive({
     }
   }
 })
+
+// @ Keep <html lang="..." dir="..."> synced on the client: Quasar Meta.js
+//   filters `lang` and `dir` out of `htmlAttr` (SSR attributes are written
+//   directly to `ssrContext._meta.htmlAttrs` in `src/boot/i18n.js`).
+watch(locale, (activeLocale) => {
+  if (typeof document === 'undefined') {
+    return
+  }
+
+  const descriptor = localeRouting.byLocale.get(activeLocale)
+    || localeRouting.byLocale.get(localeRouting.defaultLocale)
+  const htmlLang = descriptor?.value || activeLocale || 'en-US'
+  const htmlDir = descriptor?.dir === 'rtl' ? 'rtl' : 'ltr'
+
+  document.documentElement.setAttribute('lang', htmlLang)
+  document.documentElement.setAttribute('dir', htmlDir)
+}, { immediate: true })
 
 // Appearance — $q.dark.mode is the reactive source of truth (it keeps the
 // literal 'auto'), so there is no local copy to drift out of sync when the OS
@@ -206,16 +225,70 @@ const toogleDialog = computed({
   }
 })
 
+function getCurrentSubpage () {
+  const segment = String(route.path || '').replace(/\/+$/, '').split('/').pop()
+  return ['overview', 'showcase', 'vs'].includes(segment) ? segment : 'overview'
+}
+
+// ! Generation guard for async `no_prefix` locale switches so stale
+//   `loadRouteSources` resolutions can never overwrite a newer selection
+let languageSwitchId = 0
+let pendingLanguage = null
+let isUnmounted = false
+
+async function applyNoPrefixLocale (targetLocale, switchId) {
+  pendingLanguage = targetLocale
+
+  let loadedPath = null
+  while (loadedPath !== route.path) {
+    loadedPath = route.path
+    await loadRouteSources(route.matched?.[0]?.meta, {
+      locale: targetLocale,
+      subpage: getCurrentSubpage(),
+      router
+    })
+    if (isUnmounted || switchId !== languageSwitchId) {
+      return
+    }
+  }
+
+  pendingLanguage = null
+  if (locale.value !== targetLocale) {
+    store.commit('page/resetAnchors')
+    store.commit('page/resetNodes')
+    locale.value = targetLocale
+  }
+}
+
 // Language
-function setLanguage (language) {
+async function setLanguage (language) {
+  if (!language) {
+    return
+  }
+  if (pendingLanguage === null && language === locale.value) {
+    return
+  }
+  if (pendingLanguage === language) {
+    return
+  }
+
+  const switchId = ++languageSwitchId
   $q.localStorage.set('setting.language', language)
 
-  store.commit('page/resetAnchors')
-  store.commit('page/resetNodes')
+  if (localeRouting.strategy === 'no_prefix') {
+    await applyNoPrefixLocale(language, switchId)
+    return
+  }
 
-  locale.value = language
-
-  router.go()
+  const targetPath = switchLocalePath(route.fullPath || route.path || '/', language, localeRouting)
+  if (targetPath !== (route.fullPath || route.path)) {
+    pendingLanguage = null
+    store.commit('page/resetAnchors')
+    store.commit('page/resetNodes')
+    router.push(targetPath)
+  } else {
+    await applyNoPrefixLocale(language, switchId)
+  }
 }
 
 // Appearance
@@ -249,16 +322,20 @@ onMounted(() => {
     store.commit('layout/setAssistant', true)
   }
 
-  const defaultLang = docsectorConfig.defaultLanguage || 'en-US'
-
-  // Language
-  let loc = $q.localStorage.getItem('setting.language')
-  if (loc === null) {
-    loc = defaultLang
-    $q.localStorage.set('setting.language', loc)
-    settings.general.language.default = loc
+  // ? Under URL-based i18n routing, the URL prefix is the single source of truth:
+  //   never override locale.value from localStorage on mount. Keep the legacy
+  //   storage restoration strictly for explicit `strategy: 'no_prefix'` sites.
+  if (localeRouting.strategy === 'no_prefix') {
+    const storedLocale = $q.localStorage.getItem('setting.language')
+    if (storedLocale && localeRouting.byLocale.has(storedLocale)) {
+      if (storedLocale !== locale.value) {
+        const switchId = ++languageSwitchId
+        applyNoPrefixLocale(storedLocale, switchId)
+      }
+    } else if (storedLocale === null) {
+      $q.localStorage.set('setting.language', localeRouting.defaultLocale)
+    }
   }
-  locale.value = loc
 
   // ? the theme is applied by theme-init.js, before Quasar's Dark plugin
   //   installs — doing it here would clobber it after the first paint
@@ -275,6 +352,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
   if (typeof cleanupWebMcp === 'function') {
     cleanupWebMcp()
     cleanupWebMcp = null

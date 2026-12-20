@@ -23,9 +23,9 @@ const callsOf = (file, object, method) => {
 }
 
 describe('DocumentHeaders.list', () => {
-  it('adds an exact rule for a single-segment document next to its wildcard', () => {
-    expect(list(['guide/getting-started/overview', 'guide/getting-started', 'sponsors/overview', 'sponsors']))
-      .toEqual(['/guide/*', '/sponsors', '/sponsors/*', '/', '/index.html'])
+  it('adds an exact rule for a single-segment document or locale prefix next to its wildcard', () => {
+    expect(list(['guide/getting-started/overview', 'pt/guide/getting-started/overview', 'pt', 'sponsors/overview', 'sponsors']))
+      .toEqual(['/guide/*', '/pt', '/pt/*', '/sponsors', '/sponsors/*', '/', '/index.html'])
   })
 
   it('keeps one wildcard per book when every document is nested (the pre-standalone output)', () => {
@@ -41,14 +41,18 @@ describe('DocumentHeaders.list', () => {
 })
 
 describe('both prerenderers write the header rules for every written document', () => {
-  it('the SPA meta prerender collects each subpage path and each bare page path', () => {
+  it('the SPA meta prerender collects each localized home prefix and canonical subpage path', () => {
     expect(callsOf('src/quasar.factory.js', 'DocumentHeaders', 'list')).toEqual([['documentPaths']])
-    expect(callsOf('src/quasar.factory.js', 'documentPaths', 'push')).toEqual([['routePath'], ['basePath']])
+    expect(callsOf('src/quasar.factory.js', 'documentPaths', 'push')).toEqual([['prefixSegment'], ['localizedRoutePath']])
   })
 
-  it('the SSR prerender passes the bare page paths along with the routes', () => {
+  it('the SSR prerender passes all written canonical paths (including locale home prefixes)', () => {
     expect(callsOf('bin/ssr-prerender.mjs', 'DocumentHeaders', 'list')).toEqual([
-      ['routes.flatMap((route)=>route.basePath?[route.routePath,route.basePath]:[route.routePath])']
+      ['writtenPaths']
+    ])
+    expect(callsOf('bin/ssr-prerender.mjs', 'writtenPaths', 'push')).toEqual([
+      ['route.routePath'],
+      ['prefixSegment']
     ])
   })
 
@@ -94,5 +98,13 @@ describe('DocumentHeaders.merge', () => {
       '  Cache-Control: public, max-age=0, must-revalidate',
       ''
     ].join('\n'))
+  })
+
+  it('deduplicates identical header lines when merging into an existing path block', () => {
+    const existing = '/*.md\n  Content-Type: text/markdown; charset=utf-8\n  X-Robots-Tag: noindex\n'
+    const merged = merge(existing, [
+      ['/*.md', ['  X-Robots-Tag: noindex']]
+    ])
+    expect(merged.match(/X-Robots-Tag: noindex/g)).toHaveLength(1)
   })
 })

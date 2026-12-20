@@ -1,5 +1,9 @@
 <script setup>
+import { useI18n } from 'vue-i18n'
+import docsectorConfig from 'docsector.config.js'
+
 import { resolveAssetUrl } from '../asset-url'
+import { localizeDocHref, normalizeLocaleRouting } from '../i18n/routing'
 
 defineOptions({
   name: 'DBlockCards'
@@ -16,6 +20,9 @@ const props = defineProps({
   }
 })
 
+const { locale } = useI18n()
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
+
 const isExternal = (item) => {
   const href = item?.href || ''
   return /^https?:\/\//i.test(href)
@@ -29,11 +36,11 @@ const itemTag = (item) => {
 const itemProps = (item) => {
   if (item?.to) {
     return {
-      to: item.to
+      to: localizeDocHref(item.to, locale.value, localeRouting)
     }
   }
 
-  const href = item?.href || ''
+  const href = item?.href ? localizeDocHref(item.href, locale.value, localeRouting) : ''
   return {
     href,
     target: isExternal(item) ? '_blank' : undefined,

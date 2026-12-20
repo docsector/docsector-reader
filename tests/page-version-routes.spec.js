@@ -38,6 +38,7 @@ vi.mock('virtual:docsector-books', () => ({
   ]
 }))
 vi.mock('pages/boot', () => ({ default: { meta: { 'en-US': {} } } }))
+vi.mock('virtual:docsector-homepage-override', () => ({ homePageMeta: {} }))
 
 const { default: routes } = await import('../src/router/routes.js')
 

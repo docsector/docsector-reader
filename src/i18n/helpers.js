@@ -352,7 +352,7 @@ export function filter (source) {
  * @param {Object<string,string>} [options.homePageOverride] - Optional per-language Home markdown override
  * @returns {Object} Complete i18n messages object keyed by locale
  */
-export function buildMessages ({ langModules, mdModules, homepageModules, pages, books, pageEntries, boot, langs, homePageOverride = {} }) {
+export function buildMessages ({ langModules, mdModules, homepageModules, pages, books, pageEntries, boot, langs, defaultLanguage, homePageOverride = {} }) {
   // Auto-detect languages from HJSON files if not provided
   if (!langs) {
     langs = Object.keys(langModules).map(key => {
@@ -365,7 +365,7 @@ export function buildMessages ({ langModules, mdModules, homepageModules, pages,
   // ? Lazy mode: a non-eager glob maps each key to a loader function
   const lazySources = Object.values(mdModules || {}).some(value => typeof value === 'function')
   if (lazySources) {
-    registerSourceLoaders({ loaders: mdModules, langs, filter })
+    registerSourceLoaders({ loaders: mdModules, langs, defaultLang: defaultLanguage || langs[0], filter })
   }
 
   const homepageMdModules = (homepageModules && Object.keys(homepageModules).length > 0)

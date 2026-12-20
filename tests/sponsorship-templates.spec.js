@@ -70,12 +70,13 @@ const HEADINGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
 describe('sponsors placement', () => {
   it('sits right after the ToC tree in the desktop rail', () => {
     const toc = find(templateOf('DPage.vue'), node => hasClass(node, 'd-right-rail__toc'), '.d-right-rail__toc')
-    const [tree] = childElements(toc)
+    const scrollArea = find(toc, node => node.tag === 'q-scroll-area' && hasClass(node, 'd-right-rail__toc-scroll'), '.d-right-rail__toc-scroll')
+    const [tree] = childElements(scrollArea)
 
     expect(tree.tag).toBe('d-page-anchor')
     expect(staticAttr(tree, 'id')).toBe('anchor')
 
-    const sponsors = nextElement(toc, tree)
+    const sponsors = nextElement(scrollArea, tree)
     expect(sponsors?.tag).toBe('d-page-sponsors')
     expect(directive(sponsors, 'if')).toBeDefined()
     expect(directive(sponsors, 'bind', 'sponsors')).toBeDefined()
@@ -329,10 +330,10 @@ describe('wiring — template expressions', () => {
     expect(fallbackLinks).toHaveLength(2)
     for (const link of fallbackLinks) {
       expect(spreadOf(link)).toBe('fallbackAttrs')
-      expect(expressionOf(link, 'bind', 'href')).toBe('sponsors.fallback')
+      expect(expressionOf(link, 'bind', 'href')).toBe('fallbackHref')
     }
     expect(spreadOf(adLink)).toBe('linkAttrs')
-    expect(expressionOf(adLink, 'bind', 'href')).toBe('ad.href')
+    expect(expressionOf(adLink, 'bind', 'href')).toBe('adHref')
   })
 
   it('renders the engine layouts as CSS custom properties and swaps dark logos by class', () => {
@@ -405,7 +406,7 @@ describe('DMenu top links', () => {
   })
 
   it('keeps Home as an exact in-place link', () => {
-    const home = find(menu(), node => node.tag === 'q-item' && staticAttr(node, 'to') === '/', 'Home link')
+    const home = find(menu(), node => node.tag === 'q-item' && expressionOf(node, 'bind', 'to') === 'homePath', 'Home link')
 
     expect(home.props.some(prop => prop.type === ATTRIBUTE && prop.name === 'exact')).toBe(true)
   })
@@ -435,21 +436,24 @@ describe('DMenu top links', () => {
     }
 
     const declarations = declarationsOf(source)
-    expect(declarations.topLinks).toMatch(/^Object\.freeze\(\{changelog:MenuLink\.resolve\(links\.changelog,/)
-    expect(declarations.exploreLinks).toMatch(/^Object\.freeze\(/)
-    expect(declarations.exploreLinks).toContain('.filter(item=>item.attrs!==null)')
+    expect(declarations.rawTopLinks).toMatch(/^Object\.freeze\(\{changelog:MenuLink\.resolve\(links\.changelog,/)
+    expect(declarations.rawExploreLinks).toMatch(/^Object\.freeze\(/)
+    expect(declarations.rawExploreLinks).toContain('.filter(item=>item.attrs!==null)')
+    expect(declarations.topLinks).toContain('localizeLinkAttrs(rawTopLinks.')
+    expect(declarations.exploreLinks).toContain('localizeLinkAttrs(item.attrs)')
   })
 })
 
 describe('DMenuItem cross-book arrow', () => {
   it('shows an arrow after the label only for a shortcut into another book', () => {
-    const item = find(templateOf('DMenuItem.vue'), node => node.tag === 'q-item' && directive(node, 'bind', 'to'), 'page-tree item')
-    const sections = childElements(item).filter(node => node.tag === 'q-item-section')
+    const link = find(templateOf('DMenuItem.vue'), node => node.tag === 'router-link' && directive(node, 'bind', 'to'), 'page-tree router-link')
+    const anchor = find(link, node => node.tag === 'a' && staticAttr(node, 'class')?.includes('d-menu-item'), 'page-tree anchor')
+    const sections = childElements(anchor).filter(node => node.tag === 'span')
     const arrow = sections.at(-1)
     const icon = find(arrow, node => node.tag === 'q-icon', 'arrow icon')
 
     expect(expressionOf(arrow, 'if')).toBe('crossBook')
-    expect(arrow.props.some(prop => prop.type === ATTRIBUTE && prop.name === 'side')).toBe(true)
+    expect(staticAttr(arrow, 'class')).toContain('d-menu-item__cross')
     expect(staticAttr(icon, 'name')).toBe('arrow_forward')
     expect(staticAttr(icon, 'size')).toBe('xs')
   })
@@ -478,14 +482,14 @@ describe('header links', () => {
     expect(expressionOf(slot, 'bind', 'class')).toBe('headerFit')
     expect(expressionOf(bar, 'if')).toBe('headerEntries.length>0')
     expect(hasAttr(split, 'split')).toBe(true)
-    expect(staticAttr(split, 'to')).toBe('/')
+    expect(expressionOf(split, 'bind', 'to')).toBe('homePath')
     expect(staticAttr(split, 'menu-anchor')).toBe('bottom start')
     expect(staticAttr(split, 'menu-self')).toBe('top start')
     expect(staticAttr(split, 'content-class')).toBe('d-header-links__menu')
     expect(expressionOf(split, 'bind', 'toggle-aria-label')).toBe("t('header.links')")
     const label = find(split, node => node.tag === 'template' && directive(node, 'slot', 'label'), 'label slot')
     expect(findAll(label, node => node.tag === 'd-header-brand')).toHaveLength(1)
-    expect(staticAttr(plain, 'to')).toBe('/')
+    expect(expressionOf(plain, 'bind', 'to')).toBe('homePath')
     expect(findAll(plain, node => node.tag === 'd-header-brand')).toHaveLength(1)
   })
 
@@ -545,10 +549,10 @@ describe('header links', () => {
     expect(declarations.headerFit).toContain("width<=1600?`d-header__brand-slot--fit-${Math.max(width,500)}`:null")
     expect(declarations.headerLinks).toContain('label:resolveLocaleMap(child.label,locale.value)')
     expect(declarations.headerLinks).toContain('icon:child.icon??undefined')
-    expect(declarations.headerLinks).toContain('active:MenuLink.check(child.attrs.to,route,router)')
+    expect(declarations.headerLinks).toContain('active:MenuLink.check(attrs.to,route,router)')
     expect(declarations.headerLinks).toContain('label:resolveLocaleMap(link.label,locale.value)')
     expect(declarations.headerLinks).toContain('icon:link.icon??undefined')
-    expect(declarations.headerLinks).toContain('active:children.length>0?children.some(child=>child.active):MenuLink.check(link.attrs.to,route,router)')
+    expect(declarations.headerLinks).toContain('active:children.length>0?children.some(child=>child.active):MenuLink.check(attrs?.to,route,router)')
   })
 
   it('renders the desktop nav with the per-kind link attributes', () => {

@@ -1,7 +1,10 @@
 import docsectorConfig from 'docsector.config.js'
 import * as AgentSearch from '../agent-search.js'
 import { pageValueI18nPath } from '../i18n/path'
+import { normalizeLocaleRouting, stripLocalePrefix } from '../i18n/routing'
 import { buildWebMcpTools } from '../webmcp-tools'
+
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
 
 let activeCleanup = null
 
@@ -167,10 +170,15 @@ function createToolExecutes ({
       }
 
   executes[`${prefix}.copy_current_page`] = async (input) => {
-        const locale = getLocale() || 'en-US'
+        const locale = getLocale() || localeRouting.defaultLocale
         const currentPath = getCurrentPath()
-        const path = currentPath === '/' ? '/Homepage' : currentPath.replace(/\/+$/, '')
-        const markdownUrl = `${window.location.origin}${path}.md`
+        const canonicalPath = stripLocalePrefix(currentPath, localeRouting).replace(/\/+$/, '')
+        const isHome = canonicalPath === '' || canonicalPath === '/'
+        const path = isHome ? '/Homepage' : canonicalPath
+        const markdownFile = isHome
+          ? (locale !== localeRouting.defaultLocale ? `/homepage.${locale}.md` : '/homepage.md')
+          : (locale !== localeRouting.defaultLocale ? `${path}.${locale}.md` : `${path}.md`)
+        const markdownUrl = `${window.location.origin}${markdownFile}`
 
         const includeContent = input?.includeContent !== false
         const absolute = getAbsoluteI18nPath()
@@ -188,7 +196,7 @@ function createToolExecutes ({
 
         // @ Compiled build: the raw source doesn't ship — fetch the static .md
         if (includeContent && !content) {
-          const candidates = currentPath === '/'
+          const candidates = isHome
             ? [`/homepage.${locale}.md`, '/homepage.md']
             : [`${path}.${locale}.md`, `${path}.md`]
 

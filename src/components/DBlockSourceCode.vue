@@ -319,7 +319,6 @@ function printToLetter(number) {
       <div class="lines" v-if="lines && lines > 1">
         <template v-for="(line, index) in lines" :key="index">
           <a class="line" :href="buildLineHref(line)" @click="navigateToLineAnchor($event, line)">
-            <q-icon name="link" aria-hidden="true" data-hidden="true" />
             <span :id="buildLineAnchorId(line)" :data-anchor-offset-top="lineAnchorTopOffset">{{ line }}</span>
           </a>
         </template>
@@ -417,7 +416,7 @@ function printToLetter(number) {
     min-height: 26px
     min-width: 0
     position: sticky
-    top: 0
+    top: calc(var(--d-header-height, 111px) + var(--d-submenu-height, 0px))
     width: 100%
     z-index: 2
 
@@ -602,22 +601,28 @@ function printToLetter(number) {
       //   one font-size: mixing 100% and 90% inside one line box adds ~0.35px/line
       //   of baseline-rounding drift on high-DPR mobile screens. Because
       //   --d-code-line-height is a length (em), <a> inherits .lines' exact computed px.
+      // ? The line-link icon is a single CSS mask pseudo-element instead of
+      //   per-line inline <q-icon> SVGs (saves ~440 bytes per rendered code line).
       a
         display: block
         font-size: 90% !important
         white-space: nowrap
         padding: 0 3px
 
-        &:hover
-          i
-            visibility: visible
-
-        i
-          font-size: 10px
-          float: left
-          margin-top: 4px
+        &::before
+          content: ''
+          display: inline-block
+          width: 10px
+          height: 10px
           margin-right: 4px
+          vertical-align: -1px
+          background-color: currentColor
+          -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z'/%3E%3C/svg%3E") no-repeat center / contain
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z'/%3E%3C/svg%3E") no-repeat center / contain
           visibility: hidden
+
+        &:hover::before
+          visibility: visible
 
     pre
       font-family: "Fira Code Nerd Font", "Fira Code", "JetBrains Mono", Consolas, Menlo, "DejaVu Sans Mono", "Liberation Mono", monospace !important

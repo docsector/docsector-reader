@@ -1,7 +1,9 @@
 <script setup>
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import docsectorConfig from 'docsector.config.js'
 
+import { localizeDocHref, normalizeLocaleRouting } from '../i18n/routing'
 import { resolveFallbackLinkAttrs } from '../sponsors/config'
 
 defineOptions({
@@ -16,9 +18,11 @@ const props = defineProps({
   }
 })
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
 
 const fallbackAttrs = computed(() => resolveFallbackLinkAttrs(props.sponsors.fallback))
+const fallbackHref = computed(() => localizeDocHref(props.sponsors.fallback || '', locale.value, localeRouting))
 </script>
 
 <template>
@@ -67,14 +71,14 @@ const fallbackAttrs = computed(() => resolveFallbackLinkAttrs(props.sponsors.fal
       </a>
     </li>
     <li v-if="tier.example">
-      <a class="d-page-sponsors__tile d-page-sponsors__tile--example" :href="sponsors.fallback" v-bind="fallbackAttrs">
+      <a class="d-page-sponsors__tile d-page-sponsors__tile--example" :href="fallbackHref" v-bind="fallbackAttrs">
         <span class="d-page-sponsors__example">{{ t('page.sponsors.example') }}</span>
         <span class="d-page-sponsors__hint">{{ t('system.support') }}</span>
       </a>
     </li>
   </ul>
 
-  <a v-if="sponsors.fallback" class="d-page-sponsors__cta" :href="sponsors.fallback" v-bind="fallbackAttrs">
+  <a v-if="sponsors.fallback" class="d-page-sponsors__cta" :href="fallbackHref" v-bind="fallbackAttrs">
     <span class="d-page-sponsors__cta-label">{{ t('page.sponsors.cta') }}</span>
     <span class="d-page-sponsors__hint">{{ t('system.support') }}</span>
   </a>

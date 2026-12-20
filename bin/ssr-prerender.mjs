@@ -13,6 +13,7 @@ import { pathToFileURL } from 'node:url'
 
 import * as AgentSearch from '../src/agent-search.js'
 import * as DocumentHeaders from '../src/document-headers.js'
+import { normalizeLocaleRouting } from '../src/i18n/routing.js'
 import { buildWebMcpInlineScript } from '../src/webmcp-tools.js'
 
 // ? A neutral desktop UA: Quasar Platform only uses it for body classes, which
@@ -78,12 +79,103 @@ const HISTORY_SEED_SCRIPT = '<script>(function(){try{' +
  * hydration when the container has children — empty means clean client
  * render), and no canonical tag (a not-found page has no canonical URL).
  */
-function buildNotFoundShell (html) {
-  const withoutCanonical = html.replace(/<link rel="?canonical"?[^>]*>/i, '')
+function isNotFoundStrippedLink (tag) {
+  if (/\brel=(?:"canonical"|'canonical'|canonical)(?=[\s/>])/i.test(tag)) {
+    return true
+  }
+  return /\brel=(?:"alternate"|'alternate'|alternate)(?=[\s/>])/i.test(tag) &&
+    /\bhreflang=/i.test(tag)
+}
+
+function findBalancedJsonObjectEnd (input, jsonStart) {
+  if (input[jsonStart] !== '{') {
+    return -1
+  }
+
+  let depth = 0
+  let inString = false
+  let escaped = false
+
+  for (let i = jsonStart; i < input.length; i++) {
+    const ch = input[i]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+
+    if (ch === '"') {
+      inString = true
+    } else if (ch === '{') {
+      depth++
+    } else if (ch === '}') {
+      depth--
+      if (depth === 0) {
+        return i + 1
+      }
+    }
+  }
+
+  return -1
+}
+
+function transformQMetaScripts (html, transformJson) {
+  const input = String(html || '')
+  const openRe = /<script\b[^>]*\bid=(?:"qmeta-init"|'qmeta-init'|qmeta-init(?=[\s/>]))[^>]*>\s*window\.__Q_META__\s*=\s*/gi
+
+  let cursor = 0
+  let out = ''
+  let match
+  while ((match = openRe.exec(input)) !== null) {
+    const jsonStart = match.index + match[0].length
+    const jsonEnd = findBalancedJsonObjectEnd(input, jsonStart)
+    if (jsonEnd === -1) {
+      continue
+    }
+
+    const rawJson = input.slice(jsonStart, jsonEnd)
+    const replaced = transformJson(rawJson)
+    out += input.slice(cursor, jsonStart) + replaced
+    cursor = jsonEnd
+    openRe.lastIndex = jsonEnd
+  }
+
+  return cursor === 0 ? input : (out + input.slice(cursor))
+}
+
+function pruneNotFoundQMetaLinks (rawJson) {
+  try {
+    const parsed = JSON.parse(rawJson)
+    if (parsed && typeof parsed.link === 'object' && parsed.link !== null) {
+      for (const [key, attrs] of Object.entries(parsed.link)) {
+        const rel = String(attrs?.rel || '').toLowerCase()
+        if (rel === 'canonical' || (rel === 'alternate' && attrs?.hreflang !== undefined)) {
+          delete parsed.link[key]
+        }
+      }
+    }
+    return JSON.stringify(parsed).replace(/</g, '\\u003c')
+  } catch {
+    return rawJson.replace(/</g, '\\u003c')
+  }
+}
+
+export function buildNotFoundShell (html) {
+  const withoutSeoLinks = String(html || '')
+    .replace(/<link\b[^>]*>/gi, tag => (isNotFoundStrippedLink(tag) ? '' : tag))
+  // ? Keep window.__Q_META__.link in sync with the stripped <head> tags so
+  //   Quasar Meta.js never throws TypeError on `.querySelector(...).remove()`
+  //   when hydrating a 404 route.
+  const syncedMeta = transformQMetaScripts(withoutSeoLinks, pruneNotFoundQMetaLinks)
   // ? the bundler minifies attributes (id=q-app, quote-less) while dev output
   //   keeps quotes — match both
-  const openTag = withoutCanonical.match(/<div id=(?:"q-app"|'q-app'|q-app)>/)
-  if (openTag === null) return withoutCanonical
+  const openTag = syncedMeta.match(/<div id=(?:"q-app"|'q-app'|q-app)>/)
+  if (openTag === null) return syncedMeta
   const start = openTag.index
   const marker = openTag[0]
 
@@ -92,17 +184,26 @@ function buildNotFoundShell (html) {
   divTag.lastIndex = start + marker.length
   let depth = 1
   let match
-  while ((match = divTag.exec(withoutCanonical)) !== null) {
-    depth += withoutCanonical[match.index + 1] === '/' ? -1 : 1
+  while ((match = divTag.exec(syncedMeta)) !== null) {
+    depth += syncedMeta[match.index + 1] === '/' ? -1 : 1
     if (depth === 0) {
-      return withoutCanonical.slice(0, start + marker.length) + withoutCanonical.slice(match.index)
+      return syncedMeta.slice(0, start + marker.length) + syncedMeta.slice(match.index)
     }
   }
 
-  return withoutCanonical
+  return syncedMeta
 }
 
-function dedupeMeta (html) {
+/**
+ * Defense-in-depth: escape `<` inside every Quasar SSR `<script id="qmeta-init">`
+ * JSON payload using a balanced JSON walker (never fooled by `</script>` inside
+ * a string literal) so metadata can never break out of the script element.
+ */
+export function escapeQMetaScript (html) {
+  return transformQMetaScripts(html, rawJson => rawJson.replace(/</g, '\\u003c'))
+}
+
+export function dedupeMeta (html) {
   const headEnd = html.indexOf('</head>')
   if (headEnd === -1) {
     return html
@@ -227,14 +328,24 @@ export async function prerenderSsr ({ projectRoot, packageRoot }) {
 
     // ? after renderTemplate so Quasar's HTML minifier never strips quotes off
     //   the verification meta or the data-* note attributes
-    return AgentSearch.inject(injectHeadScripts(dedupeMeta(prioritizePaint(renderTemplate(ssrContext)))), agentSearch)
+    return AgentSearch.inject(
+      escapeQMetaScript(injectHeadScripts(dedupeMeta(prioritizePaint(renderTemplate(ssrContext))))),
+      agentSearch
+    )
   }
 
-  // ! Route worklist — same predicate the meta prerenderer used; internal-link
-  //   pages get a static redirect document instead of a render
+  // ! Route worklist — canonical doc pages × every configured URL locale.
+  //   Shortcut pages (config.link.to), bare page paths and slash-less URLs are
+  //   handled via real HTTP 301 redirects in functions/_middleware.js + _redirects
+  //   so only ONE canonical index.html exists per route per locale.
   const { pageEntries } = await loadBooksRegistry(projectRoot)
-  const routes = []
-  const linkRoutes = []
+  const localeRouting = normalizeLocaleRouting(config)
+  const renderLocales = localeRouting.strategy === 'no_prefix'
+    ? [localeRouting.byLocale.get(localeRouting.defaultLocale)]
+    : localeRouting.locales
+
+  const baseRoutes = []
+  let linkRouteCount = 0
 
   for (const entry of pageEntries) {
     const { page } = entry
@@ -243,10 +354,7 @@ export async function prerenderSsr ({ projectRoot, packageRoot }) {
 
     const linkTarget = typeof page.config?.link?.to === 'string' ? page.config.link.to.trim() : ''
     if (linkTarget.length > 0) {
-      linkRoutes.push({
-        routePath: buildPageRoutePath(entry, ''),
-        target: linkTarget
-      })
+      linkRouteCount++
       continue
     }
 
@@ -255,36 +363,38 @@ export async function prerenderSsr ({ projectRoot, packageRoot }) {
     if (page.config.subpages?.vs) subpages.push('vs')
 
     for (const subpage of subpages) {
-      routes.push({
-        routePath: buildPageRoutePath(entry, subpage),
-        basePath: subpage === 'overview' ? buildPageRoutePath(entry, '') : null
+      baseRoutes.push({
+        routePath: buildPageRoutePath(entry, subpage)
       })
     }
   }
 
-  // @@ Render every route (CPU-bound — sequential is as fast as a pool here)
+  const routes = []
+  for (const localeEntry of renderLocales) {
+    const prefixSegment = localeEntry?.segment || ''
+    for (const baseRoute of baseRoutes) {
+      routes.push({
+        routePath: prefixSegment ? `${prefixSegment}/${baseRoute.routePath}` : baseRoute.routePath,
+        locale: localeEntry?.value || localeRouting.defaultLocale
+      })
+    }
+  }
+
+  // @@ Render every canonical route once (trailing slash matches client hydration)
   let rendered = 0
   let failed = 0
   let firstHtml = null
+  const writtenPaths = []
 
   for (const route of routes) {
     try {
-      const html = await render(`/${route.routePath}`)
+      const html = await render(`/${route.routePath}/`)
       if (firstHtml === null) firstHtml = html
 
       const dir = resolve(clientDir, route.routePath)
       mkdirSync(dir, { recursive: true })
       writeFileSync(resolve(dir, 'index.html'), html)
-      // Slash-less twin: Cloudflare Pages serves <route>.html without a 308
-      writeFileSync(resolve(clientDir, `${route.routePath}.html`), html)
-
-      // The bare page path client-redirects to /overview — same document
-      if (route.basePath) {
-        const baseDir = resolve(clientDir, route.basePath)
-        mkdirSync(baseDir, { recursive: true })
-        writeFileSync(resolve(baseDir, 'index.html'), html)
-        writeFileSync(resolve(clientDir, `${route.basePath}.html`), html)
-      }
+      writtenPaths.push(route.routePath)
 
       rendered++
       if (rendered % 50 === 0) {
@@ -292,41 +402,51 @@ export async function prerenderSsr ({ projectRoot, packageRoot }) {
       }
     } catch (error) {
       failed++
-      console.warn(`\x1b[33m[docsector]\x1b[0m SSR prerender failed for /${route.routePath}: ${error?.message || error}`)
+      console.warn(`\x1b[33m[docsector]\x1b[0m SSR prerender failed for /${route.routePath}/: ${error?.message || error}`)
     }
   }
 
-  // @ Homepage
-  try {
-    const html = await render('/')
-    writeFileSync(resolve(clientDir, 'index.html'), html)
-    rendered++
+  // @ Homepages (one per URL locale) + 404.html shell from default locale home
+  let notFoundWritten = false
+  for (const localeEntry of renderLocales) {
+    const prefixSegment = localeEntry?.segment || ''
+    const homeUrl = prefixSegment ? `/${prefixSegment}/` : '/'
 
-    // @ 404.html — its PRESENCE switches Cloudflare Pages out of SPA-fallback
-    //   mode: a missing /assets/*.js then answers a real 404 (a clean network
-    //   error the stale-entry recovery script catches) instead of 200 HTML
-    //   that fails MIME checking and gets cached under an immutable rule.
-    //   Unknown page routes serve this shell with status 404 — the app boots
-    //   client-side and the router shows its own not-found view.
-    writeFileSync(resolve(clientDir, '404.html'), buildNotFoundShell(html))
-  } catch (error) {
-    failed++
-    console.warn(`\x1b[33m[docsector]\x1b[0m SSR prerender failed for /: ${error?.message || error}`)
+    try {
+      const html = await render(homeUrl)
+      if (firstHtml === null) firstHtml = html
+
+      if (prefixSegment) {
+        const homeDir = resolve(clientDir, prefixSegment)
+        mkdirSync(homeDir, { recursive: true })
+        writeFileSync(resolve(homeDir, 'index.html'), html)
+        writtenPaths.push(prefixSegment)
+      } else {
+        writeFileSync(resolve(clientDir, 'index.html'), html)
+      }
+      rendered++
+
+      // @ 404.html — its PRESENCE switches Cloudflare Pages out of SPA-fallback
+      //   mode: a missing /assets/*.js then answers a real 404 (a clean network
+      //   error the stale-entry recovery script catches) instead of 200 HTML
+      //   that fails MIME checking and gets cached under an immutable rule.
+      //   Unknown page routes serve this shell with status 404 — the app boots
+      //   client-side and the router shows its own not-found view.
+      if (!notFoundWritten && (localeEntry?.isDefault || !prefixSegment)) {
+        writeFileSync(resolve(clientDir, '404.html'), buildNotFoundShell(html))
+        notFoundWritten = true
+      }
+    } catch (error) {
+      failed++
+      console.warn(`\x1b[33m[docsector]\x1b[0m SSR prerender failed for ${homeUrl}: ${error?.message || error}`)
+    }
   }
 
-  // @ Internal-link pages: a static redirect keeps deep links working without
-  //   shipping an app shell (the SPA used to client-redirect these)
-  for (const linkRoute of linkRoutes) {
-    const escaped = linkRoute.target.replace(/"/g, '&quot;')
-    const redirectHtml = AgentSearch.inject(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${escaped}"><link rel="canonical" href="${escaped}"><meta name="robots" content="noindex"><title>Redirecting…</title></head><body><a href="${escaped}">Continue</a></body></html>\n`, agentSearch)
-
-    const dir = resolve(clientDir, linkRoute.routePath)
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(resolve(dir, 'index.html'), redirectHtml)
-    writeFileSync(resolve(clientDir, `${linkRoute.routePath}.html`), redirectHtml)
+  if (!notFoundWritten && firstHtml !== null) {
+    writeFileSync(resolve(clientDir, '404.html'), buildNotFoundShell(firstHtml))
   }
 
-  console.log(`\x1b[36m[docsector]\x1b[0m SSR prerender: ${rendered} routes rendered (${failed} failed, ${linkRoutes.length} link redirects)`)
+  console.log(`\x1b[36m[docsector]\x1b[0m SSR prerender: ${rendered} canonical routes rendered across ${renderLocales.length} locale(s) (${failed} failed, ${linkRouteCount} 301 shortcuts)`)
 
   // @ Early Hints: the critical wave is identical for every route — lift it
   //   from the first rendered head and expose it as per-book Link rules.
@@ -347,7 +467,7 @@ export async function prerenderSsr ({ projectRoot, packageRoot }) {
 
       let match
       while ((match = linkPattern.exec(head)) !== null) {
-        targets.push(`<${match[1]}>; rel=preload; as=style`)
+        targets.push(`<${match[1]}>; rel=preload; as=style; crossorigin`)
       }
 
       if (targets.length > 0) {
@@ -355,9 +475,9 @@ export async function prerenderSsr ({ projectRoot, packageRoot }) {
       }
     }
 
-    // ? a bare page path is a written document too (single-segment ones need
-    //   their own exact rule)
-    const paths = DocumentHeaders.list(routes.flatMap((route) => route.basePath ? [route.routePath, route.basePath] : [route.routePath]))
+    // ? covers every book wildcard (/guide/*), locale prefix (/pt and /pt/*),
+    //   standalone pages (/sponsors/*), and root ('/', '/index.html')
+    const paths = DocumentHeaders.list(writtenPaths)
     const searchLink = AgentSearch.link(agentSearch)
     const entries = paths
       .map((path) => {
@@ -367,7 +487,10 @@ export async function prerenderSsr ({ projectRoot, packageRoot }) {
         lines.push('  Cache-Control: public, max-age=0, must-revalidate')
         return [path, lines]
       })
-      .concat([['/assets/*', ['  Cache-Control: public, max-age=31536000, immutable']]])
+      .concat([
+        ['/*.md', ['  X-Robots-Tag: noindex']],
+        ['/assets/*', ['  Cache-Control: public, max-age=31536000, immutable']]
+      ])
 
     const headersPath = resolve(clientDir, '_headers')
     const currentHeaders = existsSync(headersPath) ? readFileSync(headersPath, 'utf-8') : ''

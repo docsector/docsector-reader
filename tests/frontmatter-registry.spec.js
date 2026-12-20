@@ -150,6 +150,24 @@ describe('frontmatter in loadBooksRegistry', () => {
     expect(page.data['en-US'].title).toBe('Registry Title')
     expect(page.subpageMeta).toBeUndefined()
   })
+
+  it('merges seoTitle into config.meta.title and subpageMeta without altering sidebar title', async () => {
+    const projectRoot = createProjectRoot()
+    writePage(projectRoot, 'getting-started.overview.en-US.md', '---\nseoTitle: Getting Started Guide\n---\n\n## Overview\n')
+    writePage(projectRoot, 'getting-started.overview.pt-BR.md', '---\nseoTitle: Guia de Início Rápido\n---\n\n## Visão geral\n')
+    writePage(projectRoot, 'getting-started.showcase.en-US.md', '---\nseoTitle: Getting Started Interactive Demo\n---\n\nDemo.\n')
+
+    const registry = await loadBooksRegistry(projectRoot)
+    const page = registry.books.guide.routes['/getting-started']
+
+    expect(page.data['en-US'].title).toBe('Registry Title')
+    expect(page.data['pt-BR'].title).toBe('Título do registry')
+    expect(page.config.meta.title).toEqual({
+      'en-US': 'Getting Started Guide',
+      'pt-BR': 'Guia de Início Rápido'
+    })
+    expect(page.subpageMeta.showcase['en-US'].seoTitle).toBe('Getting Started Interactive Demo')
+  })
 })
 
 describe('definePage', () => {

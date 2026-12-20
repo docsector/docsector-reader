@@ -59,17 +59,49 @@ function normalizeSitemapEntry (entry) {
   return entry && typeof entry === 'object' ? entry : null
 }
 
+function normalizeAlternates (alternates, siteUrl) {
+  if (!Array.isArray(alternates) || alternates.length === 0) return []
+
+  return alternates
+    .filter(item => item && typeof item.hreflang === 'string' && item.hreflang.trim() !== '' && (item.href || item.path))
+    .map(item => ({
+      hreflang: item.hreflang.trim(),
+      href: item.href
+        ? String(item.href).trim()
+        : resolveSitemapUrl(ensureTrailingSlash(item.path), siteUrl)
+    }))
+}
+
 export function createSitemap ({ entries = [], siteUrl = '', generatedAt = new Date().toISOString() } = {}) {
-  const lastmod = String(generatedAt || new Date().toISOString()).slice(0, 10)
-  const urls = (Array.isArray(entries) ? entries : [])
+  const fallbackLastmod = generatedAt ? String(generatedAt).slice(0, 10) : ''
+  const normalizedEntries = (Array.isArray(entries) ? entries : [])
     .map(normalizeSitemapEntry)
     .filter(entry => entry?.path)
+    .map(entry => ({
+      ...entry,
+      _alternates: normalizeAlternates(entry.alternates, siteUrl)
+    }))
+
+  const hasAlternates = normalizedEntries.some(entry => entry._alternates.length > 0)
+  const urlsetOpen = hasAlternates
+    ? '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">'
+    : '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+
+  const urls = normalizedEntries
     .map(entry => {
+      const lastmod = entry.lastmod ? String(entry.lastmod).slice(0, 10) : fallbackLastmod
       const lines = [
         '  <url>',
-        `    <loc>${escapeXml(resolveSitemapUrl(ensureTrailingSlash(entry.path), siteUrl))}</loc>`,
-        `    <lastmod>${escapeXml(entry.lastmod || lastmod)}</lastmod>`
+        `    <loc>${escapeXml(resolveSitemapUrl(ensureTrailingSlash(entry.path), siteUrl))}</loc>`
       ]
+
+      if (lastmod) {
+        lines.push(`    <lastmod>${escapeXml(lastmod)}</lastmod>`)
+      }
+
+      for (const alt of entry._alternates) {
+        lines.push(`    <xhtml:link rel="alternate" hreflang="${escapeXml(alt.hreflang)}" href="${escapeXml(alt.href)}"/>`)
+      }
 
       if (entry.changefreq) {
         lines.push(`    <changefreq>${escapeXml(entry.changefreq)}</changefreq>`)
@@ -84,7 +116,7 @@ export function createSitemap ({ entries = [], siteUrl = '', generatedAt = new D
     })
     .join('\n')
 
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls ? `${urls}\n` : ''}</urlset>\n`
+  return `<?xml version="1.0" encoding="UTF-8"?>\n${urlsetOpen}\n${urls ? `${urls}\n` : ''}</urlset>\n`
 }
 
 export function appendSitemapsToRobots (robotsContent, { sitemaps = [], siteUrl = '' } = {}) {

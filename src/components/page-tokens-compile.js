@@ -65,6 +65,9 @@ export async function compilePageTokens (source, options = {}) {
     v: PAGE_TOKENS_VERSION,
     math,
     heading: extractPageHeading(text),
+    locale: typeof options?.locale === 'string' && options.locale.trim() !== ''
+      ? options.locale.trim()
+      : null,
     tokens: JSON.stringify(tokens)
   }
 }

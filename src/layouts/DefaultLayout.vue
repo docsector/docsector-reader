@@ -29,7 +29,7 @@
             align="left"
             no-caps
             stretch
-            to="/"
+            :to="homePath"
             menu-anchor="bottom start"
             menu-self="top start"
             content-class="d-header-links__menu"
@@ -60,7 +60,7 @@
           align="left"
           no-caps
           stretch
-          to="/"
+          :to="homePath"
         >
           <d-header-brand />
         </q-btn>
@@ -81,26 +81,24 @@
 
     <q-separator v-if="sortedBooks.length > 0" class="d-book-tabs-separator" dark />
 
-    <q-tabs
+    <nav
       v-if="sortedBooks.length > 0"
-      :model-value="activeBookTab"
-      dense
-      align="left"
-      narrow-indicator
       class="bg-primary d-book-tabs"
-      @update:model-value="onBookTabChange"
+      aria-label="Books"
     >
-      <q-tab
+      <router-link
         v-for="book in sortedBooks"
         :key="book.id"
-        :name="book.id"
-        :label="book.label"
-        :icon="book.icon"
+        :to="getFirstRoutePathByBook(book.id)"
         class="d-book-tab"
+        :class="{ 'd-book-tab--active': activeBookTab === book.id }"
+        :aria-current="activeBookTab === book.id ? 'page' : null"
         :style="getBookTabStyle(book)"
-        no-caps
-      />
-    </q-tabs>
+      >
+        <q-icon v-if="book.icon" :name="book.icon" class="d-book-tab__icon" />
+        <span class="d-book-tab__label">{{ book.label }}</span>
+      </router-link>
+    </nav>
   </q-header>
 
   <router-view />
@@ -143,15 +141,17 @@ import { scrollMenuToActive } from '../composables/menu-scroll'
 import { HEADER_HEIGHT_KEY, resolveHeaderHeight } from '../composables/page-offset'
 import { normalizeAiAssistantConfig } from '../ai-assistant/config'
 import { allBooks, booksByVersion } from 'virtual:docsector-books'
-import { resolveSubpageMeta } from '../frontmatter.js'
 import { resolveLocaleMap } from '../i18n/locale-map'
+import { buildHreflangAlternates, localizeDocHref, localizePath, normalizeLocaleRouting, stripLocalePrefix } from '../i18n/routing'
 import { resolveRoutePageLayout } from '../page-layout'
+import { resolvePageSeoDescription, resolvePageSeoTitle, sanitizeSsrMeta } from '../page-seo'
 
 defineOptions({ name: 'LayoutDefault' })
 
 const branding = docsectorConfig.branding || {}
 const assistantConfig = normalizeAiAssistantConfig(docsectorConfig)
 const assistantEnabled = assistantConfig.enabled === true
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
 
 const route = useRoute()
 const router = useRouter()
@@ -176,6 +176,7 @@ onBeforeUnmount(menuHydration.dispose)
 const store = useStore()
 const $q = useQuasar()
 const { t, locale } = useI18n()
+const homePath = computed(() => localizePath('/', locale.value, localeRouting))
 
 // ! Header links, resolved once from the static config and the static routes
 //   (like the sidebar top links), so the server markup and the hydrated
@@ -200,21 +201,31 @@ const headerFit = (() => {
   return ['d-header__brand-slot--links', width <= 1600 ? `d-header__brand-slot--fit-${Math.max(width, 500)}` : null]
 })()
 
-// : what the header renders — labels in the reader's locale, and the active
-//   state of every link (a dropdown is active when one of its sublinks is)
-const headerLinks = computed(() => headerEntries.map((link) => {
-  const children = link.children.map(child => ({
-    label: resolveLocaleMap(child.label, locale.value),
-    icon: child.icon ?? undefined,
-    attrs: child.attrs,
-    active: MenuLink.check(child.attrs.to, route, router)
-  }))
+const localizeHeaderAttrs = (attrs) => {
+  if (!attrs?.to) return attrs
+  return { to: localizeDocHref(attrs.to, locale.value, localeRouting) }
+}
 
+// : what the header renders — labels in the reader's locale, localized
+//   in-place targets, and the active state of every link (a dropdown is active
+//   when one of its sublinks is)
+const headerLinks = computed(() => headerEntries.map((link) => {
+  const children = link.children.map(child => {
+    const attrs = localizeHeaderAttrs(child.attrs)
+    return {
+      label: resolveLocaleMap(child.label, locale.value),
+      icon: child.icon ?? undefined,
+      attrs,
+      active: MenuLink.check(attrs.to, route, router)
+    }
+  })
+
+  const attrs = localizeHeaderAttrs(link.attrs)
   return {
     label: resolveLocaleMap(link.label, locale.value),
     icon: link.icon ?? undefined,
-    attrs: link.attrs,
-    active: children.length > 0 ? children.some(child => child.active) : MenuLink.check(link.attrs.to, route, router),
+    attrs,
+    active: children.length > 0 ? children.some(child => child.active) : MenuLink.check(attrs?.to, route, router),
     children
   }
 }))
@@ -373,45 +384,26 @@ const currentSubpage = computed(() => {
   return ['overview', 'showcase', 'vs'].includes(segment) ? segment : 'overview'
 })
 
-// ? a showcase/vs file's frontmatter may override the title/description of its
-//   own subpage (page.subpageMeta, produced by the frontmatter merge)
-const subpageOverride = computed(() => resolveSubpageMeta(
-  route.matched[0]?.meta?.subpageMeta,
-  currentSubpage.value,
-  locale.value
-))
-
-const pageTitle = computed(() => {
-  if (subpageOverride.value?.title) return subpageOverride.value.title
-
-  const data = route.matched[0]?.meta?.data
-  const langData = data?.[locale.value] || data?.['*'] || data?.['en-US'] || Object.values(data || {})[0]
-  return langData?.title || ''
-})
-
-const pageDescription = computed(() => {
-  if (subpageOverride.value?.description) return subpageOverride.value.description
-
-  const description = resolveLocaleMap(route.matched[0]?.meta?.meta?.description, locale.value)
-  if (description) return description
-
-  if (pageTitle.value && branding.name) {
-    return `${pageTitle.value} — Documentation of ${branding.name}`
-  }
-
-  if (branding.name) {
-    return `Documentation of ${branding.name}`
-  }
-
-  return ''
-})
-
 useMeta(() => {
-  const title = pageTitle.value
-    ? `${pageTitle.value} — ${branding.name || ''}`
-    : branding.name || ''
+  const routeMeta = route.matched[0]?.meta || {}
+  const isHome = routeMeta.isHomeRoute === true || routeMeta.book === 'home'
 
-  const description = pageDescription.value
+  const title = resolvePageSeoTitle({
+    routeMeta,
+    subpage: currentSubpage.value,
+    locale: locale.value,
+    brandingName: branding.name,
+    isHome
+  })
+
+  const description = resolvePageSeoDescription({
+    routeMeta,
+    subpage: currentSubpage.value,
+    locale: locale.value,
+    brandingName: branding.name,
+    brandingDescription: branding.description,
+    isHome
+  })
   const image = branding.logo || ''
 
   // @ Canonical URL — the trailing-slash form the sitemap and router agree on.
@@ -419,30 +411,61 @@ useMeta(() => {
   //   canonical stops Search Engines from treating them as duplicates (and stops
   //   the "Page with redirect" report on the slash-less variant).
   const siteBaseUrl = String(docsectorConfig.siteUrl || '').replace(/\/+$/g, '')
+  const activeLocale = routeMeta.locale || locale.value || localeRouting.defaultLocale
+  const activeDescriptor = localeRouting.byLocale.get(activeLocale) || localeRouting.byLocale.get(localeRouting.defaultLocale)
+
   const routePath = route.path || '/'
   const canonicalPath = routePath !== '/' && !routePath.endsWith('/')
     ? `${routePath}/`
     : routePath
   const canonical = `${siteBaseUrl}${canonicalPath}`
 
-  return {
-    title,
-    link: {
-      canonical: { rel: 'canonical', href: canonical }
-    },
-    meta: {
-      description: { name: 'description', content: description },
-      ogTitle: { property: 'og:title', content: title },
-      ogDescription: { property: 'og:description', content: description },
-      ogType: { property: 'og:type', content: 'article' },
-      ogUrl: { property: 'og:url', content: canonical },
-      ogImage: { property: 'og:image', content: image },
-      twitterCard: { name: 'twitter:card', content: 'summary_large_image' },
-      twitterTitle: { name: 'twitter:title', content: title },
-      twitterDescription: { name: 'twitter:description', content: description },
-      twitterImage: { name: 'twitter:image', content: image }
+  const link = {
+    canonical: { rel: 'canonical', href: canonical }
+  }
+  const alternates = buildHreflangAlternates({
+    siteUrl: siteBaseUrl,
+    canonicalPath: stripLocalePrefix(canonicalPath, localeRouting),
+    routing: localeRouting,
+    availableLocales: route.matched?.[0]?.meta?.availableLocales
+  })
+  for (const alternate of alternates) {
+    link[`alternate-${alternate.hreflang}`] = {
+      rel: 'alternate',
+      hreflang: alternate.hreflang,
+      href: alternate.href
     }
   }
+
+  const meta = {
+    description: { name: 'description', content: description },
+    ogTitle: { property: 'og:title', content: title },
+    ogDescription: { property: 'og:description', content: description },
+    ogType: { property: 'og:type', content: isHome ? 'website' : 'article' },
+    ogUrl: { property: 'og:url', content: canonical },
+    ogImage: { property: 'og:image', content: image },
+    ogLocale: { property: 'og:locale', content: activeDescriptor?.ogLocale || 'en_US' },
+    twitterCard: { name: 'twitter:card', content: 'summary_large_image' },
+    twitterTitle: { name: 'twitter:title', content: title },
+    twitterDescription: { name: 'twitter:description', content: description },
+    twitterImage: { name: 'twitter:image', content: image }
+  }
+
+  for (const other of localeRouting.locales) {
+    if (other.value === activeLocale) continue
+    meta[`ogLocaleAlternate-${other.value}`] = {
+      property: 'og:locale:alternate',
+      content: other.ogLocale
+    }
+  }
+
+  const result = {
+    title,
+    link,
+    meta
+  }
+
+  return process.env.SERVER ? sanitizeSsrMeta(result) : result
 })
 
 function toogleMenu () {
@@ -460,10 +483,13 @@ function toggleAssistant () {
 function getFirstRoutePathByBook (bookId) {
   const routes = router.options?.routes || []
   const versionId = activeVersionId.value
+  const activeLocale = route.matched?.[0]?.meta?.locale ?? locale.value
   let fallbackPath = null
 
   for (const topRoute of routes) {
     if (!topRoute || typeof topRoute.path !== 'string') continue
+    if (topRoute.meta?.isPageRoute !== true) continue
+    if (topRoute.meta?.locale && topRoute.meta.locale !== activeLocale) continue
     if (versionId && topRoute.meta?.version !== versionId) continue
     if ((topRoute.meta?.book ?? topRoute.meta?.type) !== bookId) continue
     // ? a hidden page is off the tree, so it never becomes the tab's landing
@@ -486,16 +512,7 @@ function getFirstRoutePathByBook (bookId) {
     return candidatePath
   }
 
-  return fallbackPath || '/'
-}
-
-function onBookTabChange (bookId) {
-  if (!bookId) return
-
-  const targetPath = getFirstRoutePathByBook(bookId)
-  if (route.path !== targetPath) {
-    router.push(targetPath)
-  }
+  return fallbackPath || homePath.value
 }
 
 const normalizeRoutePath = (path) => {
@@ -615,24 +632,62 @@ onMounted(() => {
     font-size: 10px
     line-height: 0.75rem
     opacity: 0.8
-  .q-tabs
-    margin-top: 2px
   .d-book-tabs-separator
     opacity: 0.25
+  // ? Semantic <nav> with real <router-link> (<a href>) tabs — matches the
+  //   exact 56px height of the former dense q-tabs so height-hint (111px) and
+  //   first-paint layout stay identical (zero CLS) while every book is crawlable
   .d-book-tabs
-    .q-tab__indicator
-      background-color: currentColor
+    display: flex
+    align-items: stretch
+    height: 56px
+    margin-top: 2px
+    overflow-x: auto
+    overflow-y: hidden
+    scrollbar-width: none
+    &::-webkit-scrollbar
+      display: none
   .d-book-tab
+    position: relative
+    display: inline-flex
+    flex-direction: column
+    align-items: center
+    justify-content: center
+    flex: 0 0 auto
+    gap: 2px
+    min-width: 72px
+    padding: 0 16px
     color: var(--d-book-tab-inactive-color, rgba(255, 255, 255, 0.72))
     opacity: 0.5
+    font-size: 14px
     font-weight: 400
+    line-height: 1.25
+    text-decoration: none
+    white-space: nowrap
     transition: color 0.2s ease, opacity 0.2s ease
     &:hover
       opacity: 0.8
-  .d-book-tab.q-tab--active
+    &:focus-visible
+      outline: 2px solid currentColor
+      outline-offset: -2px
+    &__icon
+      font-size: 24px
+      width: 24px
+      height: 24px
+    &__label
+      line-height: 1.25
+  .d-book-tab--active
     color: var(--d-book-tab-active-color, #ffffff)
     opacity: 1
     font-weight: 600
+    &::after
+      content: ''
+      position: absolute
+      left: 16px
+      right: 16px
+      bottom: 0
+      height: 2px
+      background-color: currentColor
   .q-btn
     border-radius: 0
   .d-header__assistant-toggle.active

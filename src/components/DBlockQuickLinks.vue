@@ -1,4 +1,9 @@
 <script setup>
+import { useI18n } from 'vue-i18n'
+import docsectorConfig from 'docsector.config.js'
+
+import { localizeDocHref, normalizeLocaleRouting } from '../i18n/routing'
+
 defineOptions({
   name: 'DBlockQuickLinks'
 })
@@ -14,18 +19,21 @@ const props = defineProps({
   }
 })
 
+const { locale } = useI18n()
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
+
 const isExternal = (item) => {
   const href = item?.href || ''
   return /^https?:\/\//i.test(href)
 }
 
 const toTarget = (item) => {
-  if (item?.to) return item.to
+  if (item?.to) return localizeDocHref(item.to, locale.value, localeRouting)
   return undefined
 }
 
 const hrefTarget = (item) => {
-  if (item?.href) return item.href
+  if (item?.href) return localizeDocHref(item.href, locale.value, localeRouting)
   return undefined
 }
 

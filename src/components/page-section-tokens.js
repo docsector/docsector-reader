@@ -6,6 +6,7 @@ import taskLists from 'markdown-it-task-lists'
 // ? Explicit extensions: this module is also imported by the build-time page
 //   compiler under plain Node ESM resolution (no Vite resolver)
 import { normalizePageFaq, parseFrontmatter } from '../frontmatter.js'
+import { localizeDocHref } from '../i18n/routing.js'
 import { installInlineCodeCopyRenderer } from './inline-code-copy.js'
 import { loadMathCss } from './page-tokens-support.js'
 
@@ -1164,9 +1165,51 @@ export const readPageFaqText = (source) => {
   }))
 }
 
+const rewriteHtmlLinks = (html, localizeHref) => {
+  if (typeof localizeHref !== 'function' || typeof html !== 'string' || !html.includes('href=')) {
+    return html
+  }
+
+  return html.replace(/(<a\b[^>]*?\bhref=)(["'])([^"']+)\2/gi, (match, prefix, quote, href) => {
+    const rewritten = localizeHref(href)
+    return rewritten === href ? match : `${prefix}${quote}${rewritten}${quote}`
+  })
+}
+
+const installLinkLocalizer = (markdown, localizeHref) => {
+  if (typeof localizeHref !== 'function') {
+    return markdown
+  }
+
+  const defaultLinkOpen = markdown.renderer.rules.link_open
+    || ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options))
+
+  markdown.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+    const hrefIndex = tokens[idx].attrIndex('href')
+    if (hrefIndex >= 0) {
+      const href = tokens[idx].attrs[hrefIndex][1]
+      const rewritten = localizeHref(href)
+      if (rewritten !== href) {
+        tokens[idx].attrs[hrefIndex][1] = rewritten
+      }
+    }
+
+    return defaultLinkOpen(tokens, idx, options, env, self)
+  }
+
+  const defaultHtmlInline = markdown.renderer.rules.html_inline
+    || ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options))
+
+  markdown.renderer.rules.html_inline = (tokens, idx, options, env, self) => {
+    return rewriteHtmlLinks(defaultHtmlInline(tokens, idx, options, env, self), localizeHref)
+  }
+
+  return markdown
+}
+
 // : the closing FAQ token of a page — built after its content so every anchor
 //   is deduped against the page's own headings (a `## FAQ` of its own included)
-const buildFaqToken = (items, { markdownInline, markdownEnv, parserState, codeToolbarDefault }) => ({
+const buildFaqToken = (items, { markdownInline, markdownEnv, parserState, codeToolbarDefault, localizeHref }) => ({
   tag: 'faq',
   anchorId: parserState.headingSlugger.slug('faq'),
   items: items.map(({ question, answer }) => {
@@ -1184,16 +1227,17 @@ const buildFaqToken = (items, { markdownInline, markdownEnv, parserState, codeTo
       tokens: tokenizePageSectionSource(answer, {
         allowHeadingTokens: false,
         parserState,
-        codeToolbarDefault
+        codeToolbarDefault,
+        localizeHref
       })
     }
   })
 })
 
-const createMarkdownBlockParser = () => {
-  const markdown = installInlineCodeCopyRenderer(installMathSupport(new MarkdownIt({
+const createMarkdownBlockParser = (localizeHref = null) => {
+  const markdown = installLinkLocalizer(installInlineCodeCopyRenderer(installMathSupport(new MarkdownIt({
     html: true
-  })))
+  }))), localizeHref)
 
   markdown.use(attrs, {
     leftDelimiter: ':',
@@ -1209,10 +1253,10 @@ const createMarkdownBlockParser = () => {
   return markdown
 }
 
-const createMarkdownInlineParser = () => {
-  return installInlineCodeCopyRenderer(installMathSupport(new MarkdownIt({
+const createMarkdownInlineParser = (localizeHref = null) => {
+  return installLinkLocalizer(installInlineCodeCopyRenderer(installMathSupport(new MarkdownIt({
     html: true
-  })) )
+  }))), localizeHref)
 }
 
 const normalizePageSectionSource = (source = '') => {
@@ -1270,6 +1314,9 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
     allowHeadingTokens = true,
     parserState = createParserState(),
     codeToolbarDefault = null,
+    locale = null,
+    localeRouting = null,
+    localizeHref: explicitLocalizeHref = null,
     // ? opt-in: PAGE sources strip their leading frontmatter block (metadata,
     //   never content — it would render as a setext <h2> polluting the ToC);
     //   non-page sources (assistant answers!) may legitimately START with ---
@@ -1277,6 +1324,9 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
     //   the page's closing FAQ token.
     stripFrontmatter: stripLeadingFrontmatter = false
   } = options
+  const localizeHref = typeof explicitLocalizeHref === 'function'
+    ? explicitLocalizeHref
+    : (locale && localeRouting ? (href) => localizeDocHref(href, locale, localeRouting) : null)
   // ? normalized BEFORE the block is read: dev sources arrive with vue-i18n's
   //   brace escapes, and the FAQ text must see the same characters the body does
   const normalizedInput = normalizePageSectionSource(source)
@@ -1358,8 +1408,8 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
     })
   })
 
-  const markdown = createMarkdownBlockParser()
-  const markdownInline = createMarkdownInlineParser()
+  const markdown = createMarkdownBlockParser(localizeHref)
+  const markdownInline = createMarkdownInlineParser(localizeHref)
   const markdownEnv = {}
   const parsed = markdown.parse(restoreShieldedCodeSegments(sourceWithApiBlocks, codeSegmentsMap), markdownEnv)
   const tokens = []
@@ -1526,7 +1576,8 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
                 const itemTokens = tokenizePageSectionSource(item.content, {
                   allowHeadingTokens: false,
                   parserState,
-                  codeToolbarDefault
+                  codeToolbarDefault,
+                  localizeHref
                 })
 
                 return {
@@ -1559,7 +1610,8 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
                 tokens: tokenizePageSectionSource(step.content, {
                   allowHeadingTokens: false,
                   parserState,
-                  codeToolbarDefault
+                  codeToolbarDefault,
+                  localizeHref
                 })
               }))
             })
@@ -1577,7 +1629,8 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
               tokens: tokenizePageSectionSource(data.content, {
                 allowHeadingTokens: false,
                 parserState,
-                codeToolbarDefault
+                codeToolbarDefault,
+                localizeHref
               })
             })
             break
@@ -1589,7 +1642,13 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
             tokens.push({
               tag: 'cards',
               title: data.title,
-              items: data.items
+              items: typeof localizeHref === 'function'
+                ? data.items.map(item => ({
+                    ...item,
+                    to: item.to ? localizeHref(item.to) : item.to,
+                    href: item.href ? localizeHref(item.href) : item.href
+                  }))
+                : data.items
             })
             break
           }
@@ -1600,7 +1659,13 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
             tokens.push({
               tag: 'quick-links',
               title: data.title,
-              items: data.items
+              items: typeof localizeHref === 'function'
+                ? data.items.map(item => ({
+                    ...item,
+                    to: item.to ? localizeHref(item.to) : item.to,
+                    href: item.href ? localizeHref(item.href) : item.href
+                  }))
+                : data.items
             })
             break
           }
@@ -1739,7 +1804,7 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
             tag: 'html',
             // ? Balanced so the SSR string render can't leak an unclosed tag
             //   into sibling blocks (see balanceHtmlBlock)
-            content: balanceHtmlBlock(element.content)
+            content: rewriteHtmlLinks(balanceHtmlBlock(element.content), localizeHref)
           })
           break
         }
@@ -1816,7 +1881,7 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
           break
         case 'html_inline':
         case 'html_block':
-          parent.content += element.content
+          parent.content += rewriteHtmlLinks(element.content, localizeHref)
           break
 
         case 'list_item_close':
@@ -1869,7 +1934,7 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
 
   // @ Closing FAQ (page sources whose frontmatter declares one)
   if (faqItems.length > 0) {
-    tokens.push(buildFaqToken(faqItems, { markdownInline, markdownEnv, parserState, codeToolbarDefault }))
+    tokens.push(buildFaqToken(faqItems, { markdownInline, markdownEnv, parserState, codeToolbarDefault, localizeHref }))
   }
 
   return tokens

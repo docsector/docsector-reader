@@ -17,6 +17,7 @@ const DPageTokensLazy = defineAsyncComponent({
   hydrate: hydrateOnIdle(2000)
 })
 import { pageValueI18nPath } from '../i18n/path'
+import { normalizeLocaleRouting } from '../i18n/routing'
 import { buildPageAnchorTree } from './page-anchor-tree'
 import { isCompiledPageSource, loadMathCss, parseCompiledPageTokens } from './page-tokens-support'
 import { applyTemplateSections } from './page-template-sections'
@@ -54,6 +55,7 @@ const props = defineProps({
 
 const store = useStore()
 const { t, tm, locale } = useI18n()
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
 
 // ? Build-compiled pages arrive as objects ({ v, tokens, ... }) — read them
 //   raw via tm(); raw markdown strings (dev) keep t() so vue-i18n literal
@@ -75,7 +77,7 @@ const source = computed(() => {
 const tokenized = shallowRef([])
 let tokenizeGeneration = 0
 
-watch(source, (value) => {
+watch([source, locale], ([value]) => {
   const generation = ++tokenizeGeneration
 
   // ?: Compiled at build — parse and render; math pages only need the KaTeX CSS
@@ -84,7 +86,10 @@ watch(source, (value) => {
     if (value.math) {
       loadMathCss()
     }
-    tokenized.value = parseCompiledPageTokens(value)
+    tokenized.value = parseCompiledPageTokens(value, {
+      locale: locale.value,
+      localeRouting
+    })
     return
   }
 
@@ -101,7 +106,13 @@ watch(source, (value) => {
       return
     }
 
-    tokenized.value = tokenizer.tokenizePageSectionSource(text, { codeToolbarDefault: null, stripFrontmatter: true })
+    const tokenizeOptions = {
+      codeToolbarDefault: null,
+      stripFrontmatter: true,
+      locale: locale.value,
+      localeRouting
+    }
+    tokenized.value = tokenizer.tokenizePageSectionSource(text, tokenizeOptions)
 
     // ? Math (katex) loads on demand: the page renders right away and
     //   re-tokenizes once the engine arrives (unchanged dev behavior)
@@ -110,7 +121,7 @@ watch(source, (value) => {
         if (generation !== tokenizeGeneration || !tokenizer.hasMathSupport()) {
           return
         }
-        tokenized.value = tokenizer.tokenizePageSectionSource(text, { codeToolbarDefault: null, stripFrontmatter: true })
+        tokenized.value = tokenizer.tokenizePageSectionSource(text, tokenizeOptions)
       })
     }
   })

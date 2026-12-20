@@ -133,6 +133,30 @@ describe('standalone pages', () => {
     expect(warn.mock.calls.filter(([message]) => String(message).includes('backers'))).toEqual([])
   })
 
+  it('warn when a book id collides with a configured locale prefix across distinct project roots', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const configSource = `export default {
+  defaultLanguage: 'en-US',
+  languages: [
+    { value: 'en-US', label: 'English (US)' },
+    { value: 'pt-BR', label: 'Português (BR)' }
+  ]
+}
+`
+    const projectRoot1 = createProject(standaloneEntry('pt'))
+    const projectRoot2 = createProject(standaloneEntry('pt'))
+    writeFileSync(join(projectRoot1, 'docsector.config.js'), configSource)
+    writeFileSync(join(projectRoot2, 'docsector.config.js'), configSource)
+
+    await loadBooksRegistry(projectRoot1)
+    await loadBooksRegistry(projectRoot2)
+
+    const messages = warn.mock.calls
+      .map(([message]) => String(message))
+      .filter(message => message.includes('/pt uses the reserved route path "/pt"') && message.includes('configured locale prefix'))
+    expect(messages).toHaveLength(2)
+  })
+
   it('warn when declared in an archived version', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const projectRoot = createProject(standaloneEntry('patrons'))

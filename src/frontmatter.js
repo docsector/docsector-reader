@@ -60,7 +60,7 @@ const FORBIDDEN_KEYS = new Set(['book', 'type', 'meta', 'data', 'metadata', 'sub
 const OBJECT_ONLY_KEYS = new Set(['menu', 'subpages', 'link', 'layouts'])
 
 // Localized keys — each locale file writes its own locale slot.
-const LOCALIZED_KEYS = new Set(['title', 'desc', 'keys'])
+const LOCALIZED_KEYS = new Set(['title', 'seoTitle', 'desc', 'keys'])
 
 // Content keys — rendered with the page (compiled into its tokens), never
 // merged into the registry: they would ship every page's content in the boot
@@ -442,6 +442,7 @@ export function compileFrontmatterPatch (fmBySubpage, { defaultLang = 'en-US', o
   if (!fmBySubpage) return null
 
   const titleByLocale = {}
+  const seoTitleByLocale = {}
   const descByLocale = {}
   const tagsByLocale = {}
   const configPatch = {}
@@ -457,7 +458,7 @@ export function compileFrontmatterPatch (fmBySubpage, { defaultLang = 'en-US', o
   for (const [locale, fm] of Object.entries(fmBySubpage.overview || {})) {
     if (!fm) continue
 
-    for (const key of ['title', 'desc']) {
+    for (const key of ['title', 'seoTitle', 'desc']) {
       if (fm[key] === undefined) continue
 
       const text = toText(fm[key])
@@ -467,6 +468,7 @@ export function compileFrontmatterPatch (fmBySubpage, { defaultLang = 'en-US', o
       }
 
       if (key === 'title') titleByLocale[locale] = text
+      else if (key === 'seoTitle') seoTitleByLocale[locale] = text
       else descByLocale[locale] = text
     }
 
@@ -527,12 +529,12 @@ export function compileFrontmatterPatch (fmBySubpage, { defaultLang = 'en-US', o
           normalizePageFaq(value, { onWarning: message => warn(onWarning, `${message} (${subpage}, ${locale})`) })
         } else if (key === 'keys') {
           appendTags(locale, value)
-        } else if (key === 'title' || key === 'desc') {
+        } else if (key === 'title' || key === 'seoTitle' || key === 'desc') {
           const text = toText(value)
           if (text === '') continue
           const byLocale = subpageMeta[subpage] || (subpageMeta[subpage] = {})
           const slot = byLocale[locale] || (byLocale[locale] = {})
-          slot[key === 'desc' ? 'description' : 'title'] = text
+          slot[key === 'desc' ? 'description' : key] = text
         } else {
           warn(onWarning, `key "${key}" in a ${subpage} file only applies from the overview file — ignored`)
         }
@@ -542,6 +544,7 @@ export function compileFrontmatterPatch (fmBySubpage, { defaultLang = 'en-US', o
 
   const patch = {}
   if (Object.keys(titleByLocale).length > 0) patch.titleByLocale = titleByLocale
+  if (Object.keys(seoTitleByLocale).length > 0) patch.seoTitleByLocale = seoTitleByLocale
   if (Object.keys(descByLocale).length > 0) patch.descByLocale = descByLocale
   if (Object.keys(tagsByLocale).length > 0) patch.tagsByLocale = tagsByLocale
   if (Object.keys(configPatch).length > 0) patch.configPatch = configPatch
@@ -571,9 +574,14 @@ export function applyFrontmatterPatch (page, patch) {
     data[locale] = { ...(data[locale] || {}), title }
   }
 
-  if (patch.descByLocale) {
+  if (patch.seoTitleByLocale || patch.descByLocale) {
     const meta = { ...(config.meta || {}) }
-    meta.description = { ...liftLocaleMap(meta.description), ...patch.descByLocale }
+    if (patch.seoTitleByLocale) {
+      meta.title = { ...liftLocaleMap(meta.title), ...patch.seoTitleByLocale }
+    }
+    if (patch.descByLocale) {
+      meta.description = { ...liftLocaleMap(meta.description), ...patch.descByLocale }
+    }
     config.meta = meta
   }
 

@@ -57,7 +57,14 @@ export function merge (existing = '', entries = []) {
       if (addsCacheControl) {
         target.lines = target.lines.filter((line) => !/^\s*cache-control:/i.test(line))
       }
-      target.lines.push(...lines)
+      const existingSet = new Set(target.lines.map((line) => line.trim()))
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (!existingSet.has(trimmed)) {
+          target.lines.push(line)
+          existingSet.add(trimmed)
+        }
+      }
       continue
     }
 

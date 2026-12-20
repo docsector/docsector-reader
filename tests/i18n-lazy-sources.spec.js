@@ -7,7 +7,8 @@ import {
   hasLazySources,
   loadRouteSources,
   registerSourceLoaders,
-  resetSourceLoaders
+  resetSourceLoaders,
+  syncI18nLocale
 } from '../src/i18n/sources.js'
 import { ensureContentIndex, getContentIndex, resetContentIndexes } from '../src/search/content-index.js'
 
@@ -92,31 +93,81 @@ describe('lazy page sources', () => {
     expect(messages['en-US']._.home._).toBe('Home')
   })
 
-  it('merges every locale of a route into the composer on load', async () => {
+  it('loads ONLY the active locale and requested subpage on navigation', async () => {
     const mdModules = lazyModules({
       '../pages/guide/http.overview.en-US.md': '# HTTP {curly}',
       '../pages/guide/http.overview.pt-BR.md': '# HTTP pt',
-      '../pages/guide/http.showcase.en-US.md': '# Showcase'
+      '../pages/guide/http.showcase.en-US.md': '# Showcase',
+      '../pages/guide/http.showcase.pt-BR.md': '# Vitrine'
     })
 
     const messages = buildMessages({ langModules, mdModules, homepageModules, books, boot, langs: ['en-US', 'pt-BR'] })
     const i18n = createI18n({ legacy: false, locale: 'en-US', messages, missingWarn: false, fallbackWarn: false })
-    bindI18n(i18n.global)
+    bindI18n(i18n.global, null, { defaultLocale: 'en-US' })
 
-    await loadRouteSources(routeMeta)
+    await loadRouteSources(routeMeta, { locale: 'en-US', subpage: 'overview' })
 
     expect(i18n.global.getLocaleMessage('en-US')._.guide.http.overview.source).toBe(filter('# HTTP {curly}'))
-    expect(i18n.global.getLocaleMessage('pt-BR')._.guide.http.overview.source).toBe('# HTTP pt')
-    expect(i18n.global.getLocaleMessage('en-US')._.guide.http.showcase.source).toBe('# Showcase')
-
-    // Missing pt-BR showcase stays an empty seed
-    expect(i18n.global.getLocaleMessage('pt-BR')._.guide.http.showcase.source).toBe('')
+    expect(mdModules['../pages/guide/http.overview.en-US.md']).toHaveBeenCalledTimes(1)
+    expect(mdModules['../pages/guide/http.overview.pt-BR.md']).not.toHaveBeenCalled()
+    expect(mdModules['../pages/guide/http.showcase.en-US.md']).not.toHaveBeenCalled()
+    expect(mdModules['../pages/guide/http.showcase.pt-BR.md']).not.toHaveBeenCalled()
 
     // The active-locale render path resolves the merged source
     expect(i18n.global.tm('_.guide.http.overview.source')).toBe(filter('# HTTP {curly}'))
+
+    // Switching to pt-BR loads ONLY pt-BR overview
+    await loadRouteSources(routeMeta, { locale: 'pt-BR', subpage: 'overview' })
+    syncI18nLocale('pt-BR')
+    expect(i18n.global.locale.value).toBe('pt-BR')
+    expect(i18n.global.getLocaleMessage('pt-BR')._.guide.http.overview.source).toBe('# HTTP pt')
+    expect(mdModules['../pages/guide/http.overview.pt-BR.md']).toHaveBeenCalledTimes(1)
+    expect(mdModules['../pages/guide/http.showcase.pt-BR.md']).not.toHaveBeenCalled()
   })
 
-  it('loads each markdown chunk only once across navigations', async () => {
+  it('falls back to defaultLanguage when a secondary locale file is missing', async () => {
+    const mdModules = lazyModules({
+      '../pages/guide/http.showcase.en-US.md': '# Showcase EN'
+    })
+
+    const messages = buildMessages({ langModules, mdModules, homepageModules, books, boot, langs: ['en-US', 'pt-BR'], defaultLanguage: 'en-US' })
+    const i18n = createI18n({ legacy: false, locale: 'pt-BR', messages, missingWarn: false, fallbackWarn: false })
+    bindI18n(i18n.global, null, { defaultLocale: 'en-US' })
+
+    await loadRouteSources(routeMeta, { locale: 'pt-BR', subpage: 'showcase' })
+
+    expect(i18n.global.getLocaleMessage('pt-BR')._.guide.http.showcase.source).toBe('# Showcase EN')
+    expect(i18n.global.tm('_.guide.http.showcase.source')).toBe('# Showcase EN')
+  })
+
+  it('tracks merged keys per composer via WeakMap (multi-locale SSR isolation)', async () => {
+    const mdModules = lazyModules({
+      '../pages/guide/http.overview.en-US.md': '# HTTP EN',
+      '../pages/guide/http.overview.pt-BR.md': '# HTTP PT'
+    })
+
+    const messages1 = buildMessages({ langModules, mdModules, homepageModules, books, boot, langs: ['en-US', 'pt-BR'] })
+    const messages2 = buildMessages({ langModules, mdModules, homepageModules, books, boot, langs: ['en-US', 'pt-BR'] })
+
+    const router1 = {}
+    const router2 = {}
+    const i18n1 = createI18n({ legacy: false, locale: 'en-US', messages: messages1, missingWarn: false, fallbackWarn: false })
+    const i18n2 = createI18n({ legacy: false, locale: 'en-US', messages: messages2, missingWarn: false, fallbackWarn: false })
+
+    bindI18n(i18n1.global, router1, { defaultLocale: 'en-US' })
+    bindI18n(i18n2.global, router2, { defaultLocale: 'en-US' })
+
+    // Load the EXACT SAME (routeMeta, 'en-US', 'overview') on two independent composers:
+    // a global mergedKeys Set would skip composer2 and leave its messages empty.
+    await loadRouteSources(routeMeta, { locale: 'en-US', subpage: 'overview', router: router1 })
+    await loadRouteSources(routeMeta, { locale: 'en-US', subpage: 'overview', router: router2 })
+
+    expect(i18n1.global.getLocaleMessage('en-US')._.guide.http.overview.source).toBe('# HTTP EN')
+    expect(i18n2.global.getLocaleMessage('en-US')._.guide.http.overview.source).toBe('# HTTP EN')
+    expect(mdModules['../pages/guide/http.overview.en-US.md']).toHaveBeenCalledTimes(2)
+  })
+
+  it('loads each markdown chunk only once per composer across navigations', async () => {
     const mdModules = lazyModules({
       '../pages/guide/http.overview.en-US.md': '# HTTP'
     })
@@ -125,8 +176,8 @@ describe('lazy page sources', () => {
     const i18n = createI18n({ legacy: false, locale: 'en-US', messages, missingWarn: false, fallbackWarn: false })
     bindI18n(i18n.global)
 
-    await loadRouteSources(routeMeta)
-    await loadRouteSources(routeMeta)
+    await loadRouteSources(routeMeta, 'en-US', 'overview')
+    await loadRouteSources(routeMeta, 'en-US', 'overview')
 
     expect(mdModules['../pages/guide/http.overview.en-US.md']).toHaveBeenCalledTimes(1)
   })
@@ -149,7 +200,7 @@ describe('lazy page sources', () => {
     const i18n = createI18n({ legacy: false, locale: 'en-US', messages, missingWarn: false, fallbackWarn: false })
     bindI18n(i18n.global)
 
-    await expect(loadRouteSources(routeMeta)).resolves.toBeUndefined()
+    await expect(loadRouteSources(routeMeta, 'en-US', 'overview')).resolves.toBeUndefined()
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining('Failed to load page source'),
       expect.any(Error)

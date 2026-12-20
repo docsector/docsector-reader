@@ -32,6 +32,26 @@ describe('source-code-anchor', () => {
     })
   })
 
+  it('always normalizes a trailing slash on line hrefs even when route.path lacks one', () => {
+    const router = {
+      resolve: vi.fn().mockReturnValue({ href: '/pt/guide/queues/overview/#A12' })
+    }
+
+    const href = resolveSourceCodeLineHref(
+      router,
+      '/pt/guide/queues/overview',
+      {},
+      'A12'
+    )
+
+    expect(href).toBe('/pt/guide/queues/overview/#A12')
+    expect(router.resolve).toHaveBeenCalledWith({
+      path: '/pt/guide/queues/overview/',
+      query: {},
+      hash: '#A12'
+    })
+  })
+
   it('only intercepts plain primary activations for line anchors', () => {
     expect(shouldHandleSourceCodeLineActivation({
       defaultPrevented: false,

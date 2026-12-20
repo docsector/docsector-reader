@@ -2,9 +2,18 @@ export function buildSourceCodeLineAnchorId(anchorPrefix, line) {
   return `${anchorPrefix}${line}`
 }
 
+export function normalizeSourceCodeRoutePath(routePath) {
+  const value = String(routePath || '').trim()
+  if (value === '' || value === '/') {
+    return '/'
+  }
+
+  return value.endsWith('/') ? value : `${value}/`
+}
+
 export function resolveSourceCodeLineHref(router, routePath, routeQuery, anchorId) {
   return router.resolve({
-    path: routePath,
+    path: normalizeSourceCodeRoutePath(routePath),
     query: routeQuery,
     hash: `#${anchorId}`
   }).href

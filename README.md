@@ -26,8 +26,9 @@ Transform Markdown content into beautiful, navigable documentation sites — wit
 - 🔐 **Web Bot Auth Directory** — Optional signed JWKS directory at `/.well-known/http-message-signatures-directory` for bot identity verification
 - 🤖 **Open in ChatGPT / Claude** — One-click links to open the current page directly in ChatGPT or Claude for Q&A
 - 🤖 **LLM Bot Detection** — Automatically serves raw Markdown to known AI crawlers (GPTBot, ClaudeBot, PerplexityBot, Cloudflare-AI-Search, GrokBot, and others)
-- 🗺️ **Sitemap Generation** — Automatic `sitemap.xml` generation at build time with root-relative URLs by default and absolute URLs when `siteUrl` is configured; page routes are listed in their canonical trailing-slash form so the URLs never redirect
-- 🔗 **Canonical URLs** — Every prerendered page emits a `<link rel="canonical">` (and matching `og:url`) in its trailing-slash form, so the slash-less and trailing-slash variants of a route consolidate into a single indexable page
+- 🗺️ **Multilingual Sitemap Generation** — Automatic `sitemap.xml` generation at build time with canonical trailing-slash URLs across all configured locales, reciprocal `<xhtml:link rel="alternate" hreflang="...">` + `x-default` entries, and real per-file Git commit `<lastmod>` dates
+- 🔗 **Canonical URLs & 301 Redirects** — Every prerendered page emits a self-referencing `<link rel="canonical">` (and matching `og:url`) in trailing-slash form; `functions/_middleware.js` and static `_redirects` issue HTTP `301` redirects for bare paths, slash-less canonicals, legacy `.html` twins, `/home`, and `config.link.to` shortcuts while preserving real HTTP `404` on unknown routes
+- 🚫 **Markdown SEO Headers** — Explicit `/*.md` requests emit `X-Robots-Tag: noindex` and `Link: <<canonical>>; rel="canonical"` (while `Accept: text/markdown` negotiation on HTML URLs omits `noindex`), with `/<locale>/` awareness and default-language fallback
 - 🤖 **AI-Friendly robots.txt** — Scaffold includes a `robots.txt` explicitly allowing 24 AI crawlers (GPTBot, ClaudeBot, PerplexityBot, Cloudflare-AI-Search, GrokBot, etc.), and the build appends `Sitemap: /sitemap.xml` at the end for crawler discovery
 - 🧭 **Content Signals** — Optional `Content-Signal` directive for declaring AI usage policy (`ai-train`, `search`, `ai-input`) in `robots.txt`
 - 🧩 **Agent Skills Discovery Index** — Optional `/.well-known/agent-skills/index.json` with RFC v0.2.0 schema and SHA-256 digests
@@ -37,9 +38,9 @@ Transform Markdown content into beautiful, navigable documentation sites — wit
 - 🤖 **AI Assistant Panel** — Optional documentation assistant drawer backed by Cloudflare AI Search through an internal same-origin endpoint, with an opt-in page-context toggle in the composer
 - 🗂️ **API Catalog Well-Known** — Auto-generates `/.well-known/api-catalog` as Linkset JSON for machine-readable API discovery
 - 🔗 **Homepage Link Headers** — Auto-generated `Link` response headers for agent discovery (`api-catalog`, `service-doc`, `service-desc`, `describedby`) per RFC 8288 / RFC 9727
-- ⚡ **Early Hints (103)** — Per-book `Link` preload rules in `_headers` expose each route's critical request wave so Cloudflare can 103-hint it before the HTML body arrives
+- ⚡ **Early Hints (103)** — Per-book and per-locale `Link` preload rules in `_headers` (with `; crossorigin` on stylesheets) expose each route's critical request wave so Cloudflare can 103-hint it before the HTML body arrives without double-fetching CSS
 - 🔌 **MCP Server** — Auto-generated [MCP](https://modelcontextprotocol.io) server at `/mcp` for AI assistant integration (Claude Desktop, VS Code, etc.)
-- 🔎 **Agent Search Endpoint** — Optional `agentSearch` publishes an external search endpoint (e.g. Context7 Ask) to agents: a site-verification `<meta>`, a visually hidden note at the top of `<body>`, a `## Search` section in `llms.txt` and every `.md` page, and a `rel="search"` `Link` header — all from one endpoint, nothing visible on the pages
+- 🔎 **Agent Search Endpoint** — Optional `agentSearch` publishes an external search endpoint (e.g. Context7 Ask) to agents via a `<meta>` site-verification tag in `<head>`, a `## Search` section in `llms.txt` and every `.md` page, and a `rel="search"` `Link` header — keeping the rendered `<body>` free of hidden text
 - 📄 **llms.txt / llms-full.txt** — Auto-generated [llms.txt](https://llmstxt.org) index and full-content file for LLM discovery (requires `siteUrl` in config)
 
 ---
@@ -47,9 +48,10 @@ Transform Markdown content into beautiful, navigable documentation sites — wit
 ## ✨ Features
 
 - 📝 **Markdown Rendering** — Write docs in Markdown, rendered with syntax highlighting (Prism.js)
-- 🧾 **Markdown Frontmatter** — Quasar-docs-compatible `---` metadata blocks (`title`, `desc`, `keys`, `related`, …) that override the page's registry entry (localized keys per locale, scalar config keys from the default-language file) and merge new keys in; `keys` feeds the sidebar search, showcase/vs files can retitle their own subpage, and the block never renders
-- 🖥️ **Static SSR (SSG)** — Opt-in `ssr.enabled` renders every route to hydration-ready static HTML at build time (real `renderToString` markup, per-route meta, manifest-driven preloads, static link redirects) — deployed as plain files, no Node server
-- 📱 **Content-First Mobile Delivery** — SSR builds drop every JS modulepreload, demote the entry fetch and trim font preloads so the render-blocking CSS owns slow links; below-the-fold code blocks and tables lazy-render via `content-visibility` (≈1s faster FCP/LCP on slow 4G)
+- 🧾 **Markdown Frontmatter & SEO Deduplication** — Quasar-docs-compatible `---` metadata blocks (`title`, `seoTitle`, `desc`, `keys`, `related`, …) plus `meta.title` overrides in `*.index.js` and `Homepage.<lang>.md` frontmatter; `showcase` and `vs` subpages automatically qualify `<title>` and `<meta description>` when no override is supplied
+- 🖥️ **Single-Copy Multi-Locale Static SSR (SSG)** — Opt-in `ssr.enabled` renders every canonical trailing-slash route across every configured URL locale (`/` and `/<prefix>/...`) into a single `<route>/index.html` with accurate `<html lang dir>`, reciprocal `hreflang` + `x-default`, `og:locale`, and clean `404.html` — deployed as plain files, no Node server
+- 📜 **Native Document Scroll & Crawlable Navigation** — Articles scroll natively on the document (preserving sticky header, sticky `#submenu`, fixed drawers, reading progress, ToC, and full-height mobile screenshots); book tabs and Overview/Showcase/Versus controls render real `<a href>` anchors
+- 📱 **Content-First Mobile Delivery & Vendor Chunking** — SSR builds drop JS modulepreloads, demote the entry fetch, coalesce Vue/Quasar micro-chunks into stable `vendor-vue`/`vendor-quasar` client bundles, replace repeated SVG icons with CSS masks, and emit lean semantic sidebar links
 - 💧 **Lazy Hydration** — Server-rendered pages hydrate the visible blocks first; below-the-fold content hydrates on scroll and the sidebar menu on interaction or right before the first navigation (so it follows the route), keeping Total Blocking Time low
 - ⚡ **Build-Time Page Compilation** — Pages are tokenized at build into ready-to-render modules (math pre-rendered with KaTeX), keeping the markdown engine out of the client's critical path
 - 🚀 **Progressive Page Mounting** — The first blocks of a page render synchronously and the below-the-fold rest appends in idle batches, keeping the main thread responsive
@@ -63,7 +65,7 @@ Transform Markdown content into beautiful, navigable documentation sites — wit
 - 🧩 **Mermaid Diagrams** — Native support for fenced ` ```mermaid ` blocks, with diagrams re-rendered to match the active theme
 - ➗ **Math & KaTeX** — Native support for inline `$...$` and display `$$...$$` formulas rendered with KaTeX
 - 🚨 **GitHub-Style Alerts** — Native support for `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, and `[!CAUTION]`
-- 🌍 **Internationalization (i18n)** — Multi-language support with HJSON locale files and per-page translations
+- 🌍 **URL-Based Internationalization (i18n)** — Multi-language URL routing (`prefix_except_default`, `prefix`, or `no_prefix`) with automatic `<html lang dir>`, reciprocal `hreflang` + `x-default`, per-locale/subpage lazy loading with `WeakMap` SSR isolation, and compile/runtime internal Markdown link localization
 - 🌗 **Auto / Light / Dark Theme** — Follows the reader's operating system colour scheme by default via `prefers-color-scheme`, switching live when the OS flips; Light and Dark pin the theme instead, persisted under `setting.theme` (migrated from the pre-4.16 boolean). A pre-paint inline script applies the theme before the first paint, so there is no flash — localized via `settings.appearance.theme.*`, no configuration needed
 - 🧰 **Docsector CLI Skill Installer** — Install the built-in authoring skill into older scaffolds with `docsector install-skill`
 - 🔗 **Anchor Navigation** — Right-side source-ordered Table of Contents tree with stable scroll tracking, resize-safe drawer state, auto-scroll to the active section, and active-heading resolution based on the last heading that crossed the content threshold

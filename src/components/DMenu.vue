@@ -14,30 +14,50 @@ import { omitFaqTokens } from '../page-faq.js'
 import docsectorConfig from 'docsector.config.js'
 import { allBooks, booksByVersion, bookTagsByVersion, versions } from 'virtual:docsector-books'
 import { namespacedLabelI18nPath, routeSubpageSourceI18nPath } from '../i18n/path'
+import { localizeDocHref, localizePath, normalizeLocaleRouting, stripLocalePrefix } from '../i18n/routing'
 import { matchesBookSearchTerm } from '../search/book-search'
 import { ensureContentIndex, getContentIndex } from '../search/content-index'
 
 const $q = useQuasar()
 const $route = useRoute()
 const $router = useRouter()
-const { t, te, tm } = useI18n()
+const { t, te, tm, locale } = useI18n()
 
 const branding = docsectorConfig.branding || {}
 const links = docsectorConfig.links || {}
 const github = docsectorConfig.github || {}
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
+
+const homePath = computed(() => localizePath('/', locale.value, localeRouting))
 
 // ! Top links, computed once from the static config and the static routes, so
 //   the server markup and the hydrated menu agree: a page of this site opens
 //   in place (highlighted while open), anything else in a new tab
 const onLinkWarning = process.env.DEV ? message => console.warn(`[docsector] links: ${message}`) : undefined
-const topLinks = Object.freeze({
+const rawTopLinks = Object.freeze({
   changelog: MenuLink.resolve(links.changelog, $router, { onWarning: onLinkWarning }),
   roadmap: MenuLink.resolve(links.roadmap, $router, { onWarning: onLinkWarning }),
   sponsor: MenuLink.resolve(links.sponsor, $router, { onWarning: onLinkWarning })
 })
-const exploreLinks = Object.freeze((Array.isArray(links.explore) ? links.explore : [])
+const rawExploreLinks = Object.freeze((Array.isArray(links.explore) ? links.explore : [])
   .map(item => ({ label: item?.label, url: item?.url, attrs: MenuLink.resolve(item?.url, $router, { onWarning: onLinkWarning }) }))
   .filter(item => item.attrs !== null))
+
+const localizeLinkAttrs = (attrs) => {
+  if (!attrs?.to) return attrs
+  return { to: localizeDocHref(attrs.to, locale.value, localeRouting) }
+}
+
+const topLinks = computed(() => ({
+  changelog: localizeLinkAttrs(rawTopLinks.changelog),
+  roadmap: localizeLinkAttrs(rawTopLinks.roadmap),
+  sponsor: localizeLinkAttrs(rawTopLinks.sponsor)
+}))
+
+const exploreLinks = computed(() => rawExploreLinks.map(item => ({
+  ...item,
+  attrs: localizeLinkAttrs(item.attrs)
+})))
 
 // Localized brand lockup — each locale owns the word order around {name}
 const brandLockup = computed(() => t('system.brand', { name: branding.name || 'Docsector' }))
@@ -213,7 +233,10 @@ const normalizeRoutePath = (path) => {
 }
 
 const getTopRoutes = () => {
-  return ($router.options.routes || []).slice(0, -2).filter(route => route?.meta?.menu?.hidden !== true)
+  const activeLocale = $route.matched?.[0]?.meta?.locale ?? locale.value
+  return ($router.options.routes || [])
+    .filter(route => route?.meta?.isPageRoute === true && (!route.meta?.locale || route.meta.locale === activeLocale))
+    .filter(route => route?.meta?.menu?.hidden !== true)
 }
 
 const routeHasSubpage = (route, subpageName) => {
@@ -244,7 +267,7 @@ const getFirstRoutePathByVersion = (versionId, preferredBook = null) => {
     }
   }
 
-  return '/'
+  return homePath.value
 }
 
 const getEquivalentRoutePath = (versionId) => {
@@ -294,12 +317,13 @@ function onVersionChange (versionId) {
 const searchTerm = async (searched) => {
   if (searched.length > 1) {
     searched = searched.toLowerCase()
-    const locale = $q.localStorage.getItem('setting.language')
+    const activeLocale = locale.value || localeRouting.defaultLocale
+    const fallbackLocale = localeRouting.defaultLocale
 
     // ? Page content lives in fetched per-locale indexes (lazy page sources)
     await Promise.all([
-      ensureContentIndex(locale),
-      locale !== 'en-US' ? ensureContentIndex('en-US') : null
+      ensureContentIndex(activeLocale),
+      activeLocale !== fallbackLocale ? ensureContentIndex(fallbackLocale) : null
     ])
 
     // ? Stale guard: the input changed while the index was being fetched
@@ -310,36 +334,38 @@ const searchTerm = async (searched) => {
     founds.value = []
 
     for (const group of items.value) {
-      searchTermIterate(group, searched, locale)
+      searchTermIterate(group, searched, activeLocale)
     }
   } else {
     founds.value = false
   }
 }
 
-const searchTermIterate = (items, term, locale) => {
+const searchTermIterate = (items, term, activeLocale) => {
   if (Array.isArray(items)) {
     for (const subitems of items) {
-      searchTermIterate(subitems, term, locale)
+      searchTermIterate(subitems, term, activeLocale)
     }
   } else if (typeof items === 'object') {
     const item = items
     const path = item.path
+    const canonicalPath = item.meta?.canonicalPath || stripLocalePrefix(path, localeRouting)
     const routeBook = item.meta?.book ?? item.meta?.type ?? null
-    const tagPath = item.meta?.unversionedPath || path
+    const tagPath = item.meta?.unversionedPath || canonicalPath
+    const fallbackLocale = localeRouting.defaultLocale
     founds.value[path] = false
 
     // @ search in tags declared by active book index
     if (routeBook) {
       const tagsByLocale = activeBookTags.value?.[routeBook] || {}
-      founds.value[path] = matchesBookSearchTerm(tagsByLocale, locale, tagPath, term)
+      founds.value[path] = matchesBookSearchTerm(tagsByLocale, activeLocale, tagPath, term)
     }
 
     // @ search in Page content
     if (founds.value[path] === false) {
-      founds.value[path] = searchTermInPageContent(path, term, locale)
-      if (founds.value[path] === false && locale !== 'en-US') {
-        founds.value[path] = searchTermInPageContent(path, term, 'en-US')
+      founds.value[path] = searchTermInPageContent(canonicalPath, term, activeLocale)
+      if (founds.value[path] === false && activeLocale !== fallbackLocale) {
+        founds.value[path] = searchTermInPageContent(canonicalPath, term, fallbackLocale)
       }
     }
   }
@@ -545,7 +571,7 @@ const buildMenuItems = () => {
     })
 
     // # Route
-  const basepath = route.meta?.menuGroupPath || route.path.split('/')[2]
+    const basepath = route.meta?.menuGroupPath || (route.meta?.canonicalPath || route.path).split('/')[2]
     const header = route.meta?.menu?.header
 
     if (header !== undefined && basepath !== nodeBasepath) {
@@ -571,7 +597,7 @@ const rebuildItems = () => {
 }
 
 rebuildItems()
-watch([currentBookId, activeVersionId], rebuildItems)
+watch([currentBookId, activeVersionId, locale], rebuildItems)
 </script>
 
 <template>
@@ -645,7 +671,7 @@ watch([currentBookId, activeVersionId], rebuildItems)
        headers — an ARIA list requires listitem-only children, and Quasar's
        role=listitem is not allowed on <a href> anyway (axe aria-allowed-role) -->
   <q-list no-border link inset-delimiter role="none">
-    <q-item to="/" exact role="link">
+    <q-item :to="homePath" exact role="link">
       <q-item-section side>
         <q-icon name="home" />
       </q-item-section>

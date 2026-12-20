@@ -45,10 +45,12 @@ import { useI18n } from 'vue-i18n'
 import docsectorConfig from 'docsector.config.js'
 import logoUrl from '../assets/docsector-logo.png'
 import { resolveLocaleMap } from '../i18n/locale-map'
+import { localizeDocHref, normalizeLocaleRouting } from '../i18n/routing'
 
 defineOptions({ name: 'DFooter' })
 
 const { locale } = useI18n()
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
 
 // : Opt-in legal/compliance links from `docsector.config.js` (footer.legalLinks); empty ⇒ row hidden
 const legalLinks = computed(() => {
@@ -60,11 +62,14 @@ const legalLinks = computed(() => {
 
   return list
     .filter(item => item && typeof item.href === 'string' && item.href.length > 0)
-    .map(item => ({
-      label: resolveLocaleMap(item.label, locale.value) || item.href,
-      href: item.href,
-      external: item.external === true || /^https?:\/\//i.test(item.href)
-    }))
+    .map(item => {
+      const external = item.external === true || /^https?:\/\//i.test(item.href)
+      return {
+        label: resolveLocaleMap(item.label, locale.value) || item.href,
+        href: external ? item.href : localizeDocHref(item.href, locale.value, localeRouting),
+        external
+      }
+    })
 })
 
 // : Opt-in copyright notice from `docsector.config.js` (footer.copyright), shown

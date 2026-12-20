@@ -9,12 +9,14 @@ import { fabGithub } from '@quasar/extras/fontawesome-v5'
 import docsectorConfig from 'docsector.config.js'
 import { isFeedbackVisible } from '../feedback/config.js'
 import { routeTitleI18nPath } from '../i18n/path'
+import { normalizeLocaleRouting, stripLocalePrefix } from '../i18n/routing'
 import DPageFeedback from './DPageFeedback.vue'
 
 const store = useStore()
 const route = useRoute()
 const router = useRouter()
 const { t, locale } = useI18n()
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
 
 function normalizeEditBaseUrl (url = '') {
   const normalized = String(url).trim().replace(/\/+$/, '')
@@ -29,12 +31,16 @@ function getCurrentSubpageName () {
 }
 
 function routePathToSourcePath (path = '') {
+  if (route.matched?.[0]?.meta?.isHomeRoute === true || store.state.page.base === 'home') {
+    return '/Homepage'
+  }
+
   const sourcePathBase = route.matched?.[0]?.meta?.sourcePathBase
   if (typeof sourcePathBase === 'string' && sourcePathBase.length > 0) {
     return `/${sourcePathBase}.${getCurrentSubpageName()}`
   }
 
-  const cleanPath = String(path)
+  const cleanPath = stripLocalePrefix(String(path), localeRouting)
     .replace(/\/index\.html$/, '')
     .replace(/\/+$/, '')
 
@@ -88,9 +94,10 @@ const normalizeRoutePath = (path) => {
 
 const getVersionSiblingPath = (offset) => {
   const versionId = route.matched?.[0]?.meta?.version ?? null
+  const activeLocale = route.matched?.[0]?.meta?.locale ?? locale.value
   const currentPath = normalizeRoutePath(route.matched?.[0]?.path || `/${store.state.page.base}`)
   const routes = router.options.routes
-    .slice(0, -2)
+    .filter(item => item?.meta?.isPageRoute === true && (!item.meta?.locale || item.meta.locale === activeLocale))
     .filter(item => item?.meta?.menu?.hidden !== true)
     .filter(item => !versionId || item?.meta?.version === versionId)
 
@@ -114,13 +121,13 @@ const next = computed(() => {
 const hideRemoteHomeFooterMeta = computed(() => {
   const homePage = docsectorConfig.homePage || {}
   const isRemoteHome = homePage.source === 'remote-readme' && typeof homePage.remoteReadmeUrl === 'string' && homePage.remoteReadmeUrl.length > 0
-  const isHomePage = route.path === '/' || store.state.page.base === 'home'
+  const isHomePage = route.matched?.[0]?.meta?.isHomeRoute === true || route.path === '/' || store.state.page.base === 'home'
 
   return isRemoteHome && isHomePage
 })
 
 const getRouteTitle = (path) => {
-  return t(routeTitleI18nPath(path))
+  return t(routeTitleI18nPath(stripLocalePrefix(path, localeRouting)))
 }
 </script>
 

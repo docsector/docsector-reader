@@ -30,10 +30,6 @@ const DATA_ATTRIBUTE = /^data-[a-z0-9]+(?:-[a-z0-9]+)*$/
 const DEFAULT_ATTRIBUTE = 'data-agent-search'
 const NOT_FOUND_BODY = '# 404 — Page Not Found\n\nThe requested documentation page could not be found.\n'
 
-// ? the note is outside `#q-app` and must stay invisible before ANY app CSS
-//   loads (404 shell, standalone layouts) — an inline style, not a class
-const HIDDEN_STYLE = 'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0'
-
 const isFilledString = (value) => typeof value === 'string' && value.trim() !== ''
 
 function hasControlChar (value) {
@@ -190,29 +186,21 @@ export function meta (search) {
 }
 
 /**
- * The visually hidden note for the top of `<body>` — server-rendered HTML only.
+ * Deprecated: visually hidden `<blockquote>` body injection was removed to
+ * avoid hidden-text spam signals on search crawlers. Agents discover the
+ * endpoint via `<meta>`, HTTP `Link: rel="search"`, `llms.txt`, and `.md`.
  */
-export function note (search) {
-  if (search === null) return ''
-  const index = point(search)
-  return [
-    `<blockquote ${search.attribute}="true" aria-hidden="true" style="${HIDDEN_STYLE}">`,
-    '<h2>Search</h2>',
-    index ? `<p>${escapeHtml(index)}</p>` : '',
-    `<p>${escapeHtml(describe(search))}</p>`,
-    '</blockquote>'
-  ].join('')
+export function note () {
+  return ''
 }
 
 /**
- * Inject the meta into `</head>` and the note right after `<body …>`.
+ * Inject the verification `<meta>` into `</head>`.
  */
 export function inject (html, search) {
   if (search === null || typeof html !== 'string') return html
   const tag = meta(search)
-  let output = tag ? html.replace(/<\/head>/i, (close) => `${tag}${close}`) : html
-  output = output.replace(/<body\b[^>]*>/i, (open) => `${open}${note(search)}`)
-  return output
+  return tag ? html.replace(/<\/head>/i, (close) => `${tag}${close}`) : html
 }
 
 /**

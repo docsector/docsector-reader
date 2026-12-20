@@ -106,14 +106,13 @@ describe('AgentSearch markdown', () => {
 describe('AgentSearch HTML and headers', () => {
   const search = AgentSearch.normalize(config)
 
-  it('injects the meta into the head and the hidden note at the top of body', () => {
+  it('injects only the verification meta into the head and never injects a hidden blockquote into body', () => {
     const html = AgentSearch.inject('<!DOCTYPE html><html><head><title>x</title></head><body class="a">\n<!-- quasar:entry-point --></body></html>', search)
 
     expect(html).toContain('<meta name="context7-site-verification" content="ask_123"></head>')
-    expect(html).toContain('<body class="a"><blockquote data-context7-ask="true" aria-hidden="true" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0"><h2>Search</h2>')
-    expect(html).toContain(`<p>${INDEX}</p>`)
-    expect(html).toContain('<p>This site has a search endpoint: https://context7.com/api/v2/ask?siteKey=ask_123&amp;query=&lt;URL-encoded question&gt;. It returns')
-    expect(html.match(/This site has a search endpoint[^<]*/)[0]).not.toContain('<')
+    expect(html).not.toContain('<blockquote')
+    expect(html).not.toContain('data-context7-ask')
+    expect(AgentSearch.note(search)).toBe('')
   })
 
   it('leaves the HTML untouched when off, skips meta without verification, and never expands $ replacement patterns', () => {

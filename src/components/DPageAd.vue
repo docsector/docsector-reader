@@ -1,9 +1,11 @@
 <script setup>
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import docsectorConfig from 'docsector.config.js'
 
 import { resolveAdLinkAttrs } from '../ads/config'
 import { resolveLocaleMap } from '../i18n/locale-map'
+import { localizeDocHref, normalizeLocaleRouting } from '../i18n/routing'
 
 defineOptions({
   name: 'DPageAd'
@@ -18,16 +20,18 @@ const props = defineProps({
 })
 
 const { t, locale } = useI18n()
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
 
 const title = computed(() => props.ad.example ? t('page.ad.example') : resolveLocaleMap(props.ad.title, locale.value))
 const text = computed(() => props.ad.example ? t('system.support') : resolveLocaleMap(props.ad.text, locale.value))
 const linkAttrs = computed(() => resolveAdLinkAttrs(props.ad))
+const adHref = computed(() => props.ad.example ? localizeDocHref(props.ad.href || '', locale.value, localeRouting) : props.ad.href)
 </script>
 
 <template>
 <aside class="d-page-ad" :class="{ 'd-page-ad--example': ad.example }" :aria-label="t('page.ad.label')">
   <span class="d-page-ad__label" aria-hidden="true">{{ t('page.ad.label') }}</span>
-  <a class="d-page-ad__link" :href="ad.href" v-bind="linkAttrs">
+  <a class="d-page-ad__link" :href="adHref" v-bind="linkAttrs">
     <span class="d-page-ad__card" :class="{ 'd-page-ad__card--media': ad.image }">
       <!-- ? eager on purpose: the ad sits above the fold, and its fixed box
            keeps the layout still while the image loads -->

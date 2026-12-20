@@ -23,17 +23,18 @@
  * @param {Function} [options.extendViteConf] - Additional Vite config extension
  */
 
-import { readFileSync, existsSync, rmSync, mkdirSync, writeFileSync, readdirSync } from 'fs'
-import { execSync } from 'child_process'
+import { readFileSync, existsSync, realpathSync, rmSync, mkdirSync, writeFileSync, readdirSync } from 'fs'
+import { execFileSync } from 'child_process'
 import { createHash } from 'crypto'
 import { createRequire } from 'module'
-import { resolve } from 'path'
+import { resolve, sep } from 'path'
 import { pathToFileURL } from 'url'
 import HJSON from 'hjson'
 
 import { normalizeAdsConfig } from './ads/config.js'
 import * as AgentSearch from './agent-search.js'
 import { normalizeAiAssistantConfig } from './ai-assistant/config.js'
+import { buildCanonicalRedirectTable, renderStaticRedirects } from './canonical-redirects.js'
 import * as DocumentHeaders from './document-headers.js'
 import * as HeaderConfig from './header/config.js'
 import { buildFeedbackServerConfig, renderFeedbackServer } from './feedback/build.js'
@@ -43,6 +44,8 @@ import { normalizeSponsorsConfig } from './sponsors/config.js'
 import { createAiSearchIndexArtifacts } from './ai-assistant/indexing.js'
 import { applyFrontmatterOverlayToRoutes, compileFrontmatterPatch, fingerprintFrontmatter, parseFrontmatter, resolveSubpageMeta, stripFrontmatter } from './frontmatter.js'
 import { MARKDOWN_AGENT_USER_AGENT_SOURCE, matchesMarkdownAgentUserAgent } from './markdown-agent.js'
+import { buildHreflangAlternates, extractLocaleFromMarkdownFilename, localizePath, normalizeLocaleRouting } from './i18n/routing.js'
+import { escapeHtml, resolvePageSeoDescription, resolvePageSeoTitle } from './page-seo.js'
 import { appendSitemapsToRobots, createSitemap } from './sitemap.js'
 import { THEME_INLINE_SCRIPT } from './theme.inline.js'
 
@@ -560,9 +563,14 @@ const applyFrontmatterPatch = (page, patch) => {
     data[locale] = { ...(data[locale] || {}), title }
   }
 
-  if (patch.descByLocale) {
+  if (patch.seoTitleByLocale || patch.descByLocale) {
     const meta = { ...(config.meta || {}) }
-    meta.description = { ...liftFrontmatterLocaleMap(meta.description), ...patch.descByLocale }
+    if (patch.seoTitleByLocale) {
+      meta.title = { ...liftFrontmatterLocaleMap(meta.title), ...patch.seoTitleByLocale }
+    }
+    if (patch.descByLocale) {
+      meta.description = { ...liftFrontmatterLocaleMap(meta.description), ...patch.descByLocale }
+    }
     config.meta = meta
   }
 
@@ -1344,7 +1352,8 @@ export async function loadBooksRegistry (projectRoot) {
 
   const allBooks = Object.values(currentBooks).map(book => book.config)
   const pageEntries = getBookPageEntries(booksByVersion)
-  warnPageRoots(pageEntries, booksByVersion)
+  const localeRouting = normalizeLocaleRouting(config)
+  warnPageRoots(pageEntries, booksByVersion, localeRouting.prefixes, projectRoot)
 
   return {
     versions,
@@ -1386,20 +1395,31 @@ const pageRootWarnings = new Set()
  * the sponsors fallback — one fixed path each — cannot follow it. Warnings
  * only: the routes still build.
  */
-function warnPageRoots (pageEntries = [], booksByVersion = {}) {
+function warnPageRoots (pageEntries = [], booksByVersion = {}, localePrefixes = [], projectRoot = '') {
+  const scopeKey = projectRoot ? resolve(projectRoot) : ''
   const warn = (message) => {
-    if (pageRootWarnings.has(message)) return
+    const dedupeKey = `${scopeKey}::${message}`
+    if (pageRootWarnings.has(dedupeKey)) return
 
-    pageRootWarnings.add(message)
+    pageRootWarnings.add(dedupeKey)
     console.warn(`\x1b[33m[docsector]\x1b[0m ${message}`)
   }
+
+  const reservedLocalePrefixes = new Set(
+    (Array.isArray(localePrefixes) ? localePrefixes : [])
+      .map(prefix => String(prefix || '').trim().toLowerCase())
+      .filter(Boolean)
+  )
 
   for (const entry of pageEntries) {
     // ? the path the build writes — an archived page lives under its version
     //   prefix (/v1/feedback/…), which collides with nothing
     const path = buildPageRoutePath(entry, '')
     const root = path.split('/')[0]
-    const reason = RESERVED_PAGE_PREFIXES.get(root.toLowerCase()) ?? RESERVED_PAGE_PATHS.get(path.toLowerCase())
+    const lowerRoot = root.toLowerCase()
+    const reason = RESERVED_PAGE_PREFIXES.get(lowerRoot)
+      ?? (reservedLocalePrefixes.has(lowerRoot) ? `it is a configured locale prefix ("/${lowerRoot}")` : undefined)
+      ?? RESERVED_PAGE_PATHS.get(path.toLowerCase())
     if (reason) {
       warn(`/${path} uses the reserved route path "/${root}" — ${reason}; pick another book id`)
     }
@@ -1787,10 +1807,12 @@ export function buildEarlyHintsLink ({ baseCss = [], entryScripts = [], sharedFi
   }
 
   // ! Render-blocking CSS first, then the module graph
-  for (const file of baseCss) push(file, 'rel=preload; as=style')
+  // ? CSS links are emitted with `crossorigin` in the HTML, so Early Hints
+  //   MUST include `; crossorigin` to match the browser preload cache key
+  for (const file of baseCss) push(file, 'rel=preload; as=style; crossorigin')
   for (const file of entryScripts) push(file, 'rel=modulepreload; crossorigin')
   for (const file of sharedFiles) push(file, 'rel=modulepreload; crossorigin')
-  for (const file of sharedCss) push(file, 'rel=preload; as=style')
+  for (const file of sharedCss) push(file, 'rel=preload; as=style; crossorigin')
 
   return parts.join(', ')
 }
@@ -1850,19 +1872,118 @@ function createPrerenderMetaPlugin (projectRoot) {
       //   instead of 200 HTML that fails MIME checking and gets cached under
       //   an immutable rule. Unknown page routes serve this shell with status
       //   404 — the app boots and the router shows its own not-found view.
-      writeFileSync(resolve(distDir, '404.html'), baseHtml)
+      const notFoundHtml = baseHtml.replace(/<link\b[^>]*>/gi, (tag) => {
+        if (/\brel=(?:"canonical"|'canonical'|canonical)(?=[\s/>])/i.test(tag)) return ''
+        if (/\brel=(?:"alternate"|'alternate'|alternate)(?=[\s/>])/i.test(tag) && /\bhreflang=/i.test(tag)) return ''
+        return tag
+      })
+      writeFileSync(resolve(distDir, '404.html'), notFoundHtml)
 
       const brandingName = config.branding?.name || ''
+      const brandingDescription = config.branding?.description || ''
       const brandingLogo = config.branding?.logo || ''
-      const defaultLang = config.defaultLanguage || config.languages?.[0]?.value || 'en-US'
+      const siteBaseUrl = String(config.siteUrl || '').trim().replace(/\/+$/g, '')
+      const localeRouting = normalizeLocaleRouting(config)
+      const defaultLang = localeRouting.defaultLocale
+      const renderLocales = localeRouting.strategy === 'no_prefix'
+        ? [localeRouting.byLocale.get(defaultLang)]
+        : localeRouting.locales
+      const availableLocales = localeRouting.locales.map(item => item.value)
 
-      const resolveLocalizedValue = (source) => {
-        if (!source) return ''
-        if (typeof source === 'string') return source
-        if (typeof source === 'object') {
-          return source[defaultLang] || source['*'] || source['en-US'] || Object.values(source)[0] || ''
+      const MANAGED_META_NAMES = new Set([
+        'description',
+        'og:title',
+        'og:description',
+        'og:image',
+        'og:url',
+        'og:type',
+        'og:locale',
+        'og:locale:alternate',
+        'twitter:title',
+        'twitter:description',
+        'twitter:image'
+      ])
+
+      const isManagedMetaTag = (tag) => {
+        const match = tag.match(/\b(?:name|property)=(?:"([^"]+)"|'([^']+)'|([^\s/>]+))/i)
+        if (!match) return false
+        const key = (match[1] || match[2] || match[3] || '').toLowerCase()
+        return MANAGED_META_NAMES.has(key)
+      }
+
+      const patchSpaHtml = (sourceHtml, {
+        title = '',
+        description = '',
+        image = '',
+        lang = defaultLang,
+        dir = 'ltr',
+        canonical = '',
+        alternates = [],
+        ogType = 'article',
+        ogLocale = 'en_US',
+        ogLocaleAlternates = []
+      }) => {
+        const safeTitle = escapeHtml(title)
+        const safeDesc = escapeHtml(description)
+        const safeImage = escapeHtml(image)
+        const safeLang = escapeHtml(lang)
+        const safeDir = escapeHtml(dir)
+        const safeCanonical = escapeHtml(canonical)
+        const safeOgType = escapeHtml(ogType)
+        const safeOgLocale = escapeHtml(ogLocale)
+
+        let hasTitleTag = false
+        let html = sourceHtml
+          .replace(/<html\b([^>]*)>/i, (_, attrs) => {
+            const cleaned = attrs
+              .replace(/\s+\blang=(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+              .replace(/\s+\bdir=(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+            return `<html${cleaned} lang="${safeLang}" dir="${safeDir}">`
+          })
+          .replace(/<title\b[^>]*>[\s\S]*?<\/title>/i, () => {
+            hasTitleTag = true
+            return `<title>${safeTitle}</title>`
+          })
+          .replace(/<link\b[^>]*>/gi, (tag) => {
+            if (/\brel=(?:"canonical"|'canonical'|canonical)(?=[\s/>])/i.test(tag)) return ''
+            if (/\brel=(?:"alternate"|'alternate'|alternate)(?=[\s/>])/i.test(tag) && /\bhreflang=/i.test(tag)) return ''
+            return tag
+          })
+          // ? Strip all managed SEO meta tags regardless of quote style or
+          //   attribute ordering (Quasar minifier drops attribute quotes on
+          //   single-word values such as `<meta property=og:title content=Bootgly>`)
+          .replace(/<meta\b[^>]*>/gi, (tag) => (isManagedMetaTag(tag) ? '' : tag))
+
+        const seoTags = []
+        if (!hasTitleTag) {
+          seoTags.push(`<title>${safeTitle}</title>`)
         }
-        return ''
+        seoTags.push(`<meta name="description" content="${safeDesc}">`)
+        seoTags.push(`<meta property="og:title" content="${safeTitle}">`)
+        seoTags.push(`<meta property="og:description" content="${safeDesc}">`)
+        if (safeImage) {
+          seoTags.push(`<meta property="og:image" content="${safeImage}">`)
+        }
+        seoTags.push(`<meta name="twitter:title" content="${safeTitle}">`)
+        seoTags.push(`<meta name="twitter:description" content="${safeDesc}">`)
+        if (safeImage) {
+          seoTags.push(`<meta name="twitter:image" content="${safeImage}">`)
+        }
+        if (safeCanonical) {
+          seoTags.push(`<link rel="canonical" href="${safeCanonical}">`)
+          seoTags.push(`<meta property="og:url" content="${safeCanonical}">`)
+        }
+        for (const alt of alternates) {
+          seoTags.push(`<link rel="alternate" hreflang="${escapeHtml(alt.hreflang)}" href="${escapeHtml(alt.href)}">`)
+        }
+        seoTags.push(`<meta property="og:type" content="${safeOgType}">`)
+        seoTags.push(`<meta property="og:locale" content="${safeOgLocale}">`)
+        for (const altOgLocale of ogLocaleAlternates) {
+          seoTags.push(`<meta property="og:locale:alternate" content="${escapeHtml(altOgLocale)}">`)
+        }
+
+        // ? Replacer callback avoids String.prototype.replace `$&`/`$'`/`$\`` expansion
+        return html.replace('</head>', () => `  ${seoTags.join('\n  ')}\n</head>`)
       }
 
       // ! Preload computation — shared graph (boot + DSubpage) and per-route
@@ -1907,15 +2028,52 @@ function createPrerenderMetaPlugin (projectRoot) {
       }
 
       const preloadLink = (fileName) => `<link rel="modulepreload" crossorigin href="/${fileName}">`
-      const styleLink = (fileName) => `<link rel="preload" as="style" href="/${fileName}">`
+      const styleLink = (fileName) => `<link rel="preload" as="style" crossorigin href="/${fileName}">`
       const sharedLinks = [
         ...sharedFiles.map(preloadLink),
         ...[...sharedCss].map(styleLink)
       ]
 
       const pagesDir = resolve(projectRoot, 'src', 'pages')
-      const langs = (config.languages || []).map(language => language?.value).filter(Boolean)
-      if (langs.length === 0) langs.push(defaultLang)
+      const homeSources = await resolveHomePageSources(projectRoot, config, { logPrefix: '[docsector]' })
+      let bootMeta = {}
+      const bootFile = resolve(pagesDir, 'boot.js')
+      if (existsSync(bootFile)) {
+        try {
+          const { default: bootModule } = await import(pathToFileURL(bootFile).href)
+          if (bootModule && typeof bootModule.meta === 'object' && bootModule.meta !== null) {
+            bootMeta = bootModule.meta
+          }
+        } catch {
+          // best-effort: keep homeSources metadata if boot.js uses non-Node aliases
+        }
+      }
+
+      const liftLocaleMetaMap = (raw) => {
+        if (typeof raw === 'string' && raw.trim() !== '') return { '*': raw.trim() }
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) return { ...raw }
+        return {}
+      }
+
+      const homeData = {
+        'en-US': { title: 'Home' },
+        'pt-BR': { title: 'Página inicial' }
+      }
+      const homeMetaTitle = liftLocaleMetaMap(bootMeta.title)
+      const homeMetaDesc = liftLocaleMetaMap(bootMeta.description)
+      for (const [lang, entryMeta] of Object.entries(homeSources?.metaByLang || {})) {
+        if (entryMeta?.title) homeData[lang] = { title: entryMeta.title }
+        if (entryMeta?.seoTitle) homeMetaTitle[lang] = entryMeta.seoTitle
+        if (entryMeta?.description) homeMetaDesc[lang] = entryMeta.description
+      }
+      const homeRouteMeta = {
+        data: homeData,
+        meta: {
+          ...bootMeta,
+          ...(Object.keys(homeMetaTitle).length > 0 ? { title: homeMetaTitle } : {}),
+          ...(Object.keys(homeMetaDesc).length > 0 ? { description: homeMetaDesc } : {})
+        }
+      }
 
       // ? markdown-it only loads for the build step that needs it
       const { readPageFaqText } = await import('./components/page-section-tokens.js')
@@ -1923,106 +2081,159 @@ function createPrerenderMetaPlugin (projectRoot) {
       let count = 0
       const documentPaths = []
 
+      // @ Localized homepages (`/index.html` and `/<prefix>/index.html`)
+      for (const localeEntry of renderLocales) {
+        const activeLocale = localeEntry?.value || defaultLang
+        const prefixSegment = localeEntry?.segment || ''
+        const canonicalPath = prefixSegment ? `/${prefixSegment}/` : '/'
+        const canonical = siteBaseUrl ? `${siteBaseUrl}${canonicalPath}` : ''
+        const alternates = buildHreflangAlternates({
+          siteUrl: siteBaseUrl,
+          canonicalPath: '/',
+          routing: localeRouting,
+          availableLocales
+        })
+        const ogLocaleAlternates = localeRouting.locales
+          .filter(other => other.value !== activeLocale)
+          .map(other => other.ogLocale)
+
+        const homeHtml = patchSpaHtml(baseHtml, {
+          title: resolvePageSeoTitle({
+            routeMeta: homeRouteMeta,
+            subpage: 'overview',
+            locale: activeLocale,
+            brandingName,
+            isHome: true
+          }),
+          description: resolvePageSeoDescription({
+            routeMeta: homeRouteMeta,
+            subpage: 'overview',
+            locale: activeLocale,
+            brandingName,
+            brandingDescription,
+            isHome: true
+          }),
+          image: brandingLogo,
+          lang: activeLocale,
+          dir: localeEntry?.dir || 'ltr',
+          canonical,
+          alternates,
+          ogType: 'website',
+          ogLocale: localeEntry?.ogLocale || 'en_US',
+          ogLocaleAlternates
+        })
+
+        if (prefixSegment) {
+          const homeDir = resolve(distDir, prefixSegment)
+          mkdirSync(homeDir, { recursive: true })
+          writeFileSync(resolve(homeDir, 'index.html'), homeHtml)
+          documentPaths.push(prefixSegment)
+        } else {
+          writeFileSync(resolve(distDir, 'index.html'), homeHtml)
+        }
+      }
+
       for (const entry of pageEntries) {
         const { page } = entry
         if (page.config === null) continue
-
-        const titleData = page.data?.[defaultLang] || page.data?.['*'] || page.data?.['en-US'] || Object.values(page.data || {})[0]
-        const title = titleData?.title || ''
-        const pageDescription = resolveLocalizedValue(page.config?.meta?.description)
+        if (page.config.status === 'empty') continue
+        const linkTarget = typeof page.config?.link?.to === 'string' ? page.config.link.to.trim() : ''
+        if (linkTarget.length > 0) continue
 
         // Each page can have sub-routes: overview, showcase, vs
         const subpages = ['overview']
         if (page.config.subpages?.showcase) subpages.push('showcase')
         if (page.config.subpages?.vs) subpages.push('vs')
 
+        const routeMetaLike = {
+          meta: page.config?.meta,
+          data: page.data,
+          subpageMeta: page.subpageMeta
+        }
+
         for (const subpage of subpages) {
-          const routePath = buildPageRoutePath(entry, subpage)
-          documentPaths.push(routePath)
+          const baseRoutePath = buildPageRoutePath(entry, subpage)
 
-          // ? a showcase/vs file's frontmatter may override its own subpage's
-          //   title/description (page.subpageMeta) — per-subpage SEO
-          const subpageOverride = resolveSubpageMeta(page.subpageMeta, subpage, defaultLang)
-          const subpageTitle = subpageOverride?.title || title
-          const fullTitle = subpageTitle
-            ? `${subpageTitle} — ${brandingName}`
-            : brandingName
-          const fullDescription = subpageOverride?.description
-            || pageDescription
-            || (subpageTitle && brandingName ? `${subpageTitle} — Documentation of ${brandingName}` : `Documentation of ${brandingName}`)
+          for (const localeEntry of renderLocales) {
+            const activeLocale = localeEntry?.value || defaultLang
+            const prefixSegment = localeEntry?.segment || ''
+            const localizedRoutePath = prefixSegment ? `${prefixSegment}/${baseRoutePath}` : baseRoutePath
+            documentPaths.push(localizedRoutePath)
 
-          const html = baseHtml
-            .replace(/<title>[^<]*<\/title>/, () => `<title>${fullTitle}</title>`)
-            .replace(
-              /(<meta\s+name="?description"?\s+content=")[^"]*"/,
-              (_, p1) => `${p1}${fullDescription}"`
-            )
-            .replace(
-              /(<meta\s+property="?og:title"?\s+content=")[^"]*"/,
-              (_, p1) => `${p1}${fullTitle}"`
-            )
-            .replace(
-              /(<meta\s+property="?og:description"?\s+content=")[^"]*"/,
-              (_, p1) => `${p1}${fullDescription}"`
-            )
-            .replace(
-              /(<meta\s+property="?og:image"?\s+content=")[^"]*"/,
-              (_, p1) => `${p1}${brandingLogo}"`
-            )
-            .replace(
-              /(<meta\s+name="?twitter:title"?\s+content=")[^"]*"/,
-              (_, p1) => `${p1}${fullTitle}"`
-            )
-            .replace(
-              /(<meta\s+name="?twitter:description"?\s+content=")[^"]*"/,
-              (_, p1) => `${p1}${fullDescription}"`
-            )
-            .replace(
-              /(<meta\s+name="?twitter:image"?\s+content=")[^"]*"/,
-              (_, p1) => `${p1}${brandingLogo}"`
-            )
+            const fullTitle = resolvePageSeoTitle({
+              routeMeta: routeMetaLike,
+              subpage,
+              locale: activeLocale,
+              brandingName
+            })
+            const fullDescription = resolvePageSeoDescription({
+              routeMeta: routeMetaLike,
+              subpage,
+              locale: activeLocale,
+              brandingName,
+              brandingDescription
+            })
+            const canonical = siteBaseUrl ? `${siteBaseUrl}/${localizedRoutePath}/` : ''
+            const alternates = buildHreflangAlternates({
+              siteUrl: siteBaseUrl,
+              canonicalPath: `/${baseRoutePath}/`,
+              routing: localeRouting,
+              availableLocales
+            })
+            const ogLocaleAlternates = localeRouting.locales
+              .filter(other => other.value !== activeLocale)
+              .map(other => other.ogLocale)
 
-          // @ FAQPage JSON-LD of the page's default-language FAQ (static head;
-          //   the client swaps it for the useMeta-managed one on mount)
-          const faqFile = resolveMarkdownSourceFile(pagesDir, entry, subpage, defaultLang)
-          const faqHtml = existsSync(faqFile)
-            ? injectFaqJsonLd(html, buildFaqJsonLd(readPageFaqText(readFileSync(faqFile, 'utf-8'))))
-            : html
+            const html = patchSpaHtml(baseHtml, {
+              title: fullTitle,
+              description: fullDescription,
+              image: brandingLogo,
+              lang: activeLocale,
+              dir: localeEntry?.dir || 'ltr',
+              canonical,
+              alternates,
+              ogType: 'article',
+              ogLocale: localeEntry?.ogLocale || 'en_US',
+              ogLocaleAlternates
+            })
 
-          // @ Inject the route's preloads (shared graph + this page's markdown)
-          const mdLinks = []
-          for (const lang of langs) {
-            const srcFile = resolveMarkdownSourceFile(pagesDir, entry, subpage, lang)
-            const fileName = chunkByFacade.get(srcFile)
+            // @ FAQPage JSON-LD of the active locale's FAQ (fallback to defaultLang)
+            const localeFaqFile = resolveMarkdownSourceFile(pagesDir, entry, subpage, activeLocale)
+            const fallbackFaqFile = activeLocale !== defaultLang
+              ? resolveMarkdownSourceFile(pagesDir, entry, subpage, defaultLang)
+              : null
+            const faqFile = existsSync(localeFaqFile)
+              ? localeFaqFile
+              : (fallbackFaqFile && existsSync(fallbackFaqFile) ? fallbackFaqFile : null)
+            const faqHtml = faqFile
+              ? injectFaqJsonLd(html, buildFaqJsonLd(readPageFaqText(readFileSync(faqFile, 'utf-8'))))
+              : html
 
+            // @ Inject only the active locale's markdown chunk (with defaultLang fallback)
+            const mdLinks = []
+            const primarySrcFile = resolveMarkdownSourceFile(pagesDir, entry, subpage, activeLocale)
+            const fallbackSrcFile = activeLocale !== defaultLang
+              ? resolveMarkdownSourceFile(pagesDir, entry, subpage, defaultLang)
+              : null
+            const chosenSrcFile = existsSync(primarySrcFile)
+              ? primarySrcFile
+              : (fallbackSrcFile && existsSync(fallbackSrcFile) ? fallbackSrcFile : primarySrcFile)
+            const fileName = chunkByFacade.get(chosenSrcFile)
             if (fileName && !alreadyLoaded.has(fileName) && !sharedFiles.includes(fileName)) {
               mdLinks.push(preloadLink(fileName))
             }
-          }
 
-          const links = [...sharedLinks, ...mdLinks]
-          const routeHtml = links.length > 0
-            ? faqHtml.replace('</head>', `  ${links.join('\n  ')}\n</head>`)
-            : faqHtml
+            const links = [...sharedLinks, ...mdLinks]
+            const routeHtml = links.length > 0
+              ? faqHtml.replace('</head>', () => `  ${links.join('\n  ')}\n</head>`)
+              : faqHtml
 
-          const dir = resolve(distDir, routePath)
-          mkdirSync(dir, { recursive: true })
-          writeFileSync(resolve(dir, 'index.html'), routeHtml)
-          // Slash-less twin: Cloudflare Pages serves <route>.html for /<route>
-          // directly, avoiding a 308 redirect to the trailing-slash form
-          writeFileSync(resolve(distDir, `${routePath}.html`), routeHtml)
-          count++
-
-          // The bare page path (its '' child redirects to /overview) gets the
-          // same document, so shared links land pre-warmed too
-          if (subpage === 'overview') {
-            const basePath = buildPageRoutePath(entry, '')
-            const baseDir = resolve(distDir, basePath)
-            documentPaths.push(basePath)
-
-            mkdirSync(baseDir, { recursive: true })
-            writeFileSync(resolve(baseDir, 'index.html'), routeHtml)
-            writeFileSync(resolve(distDir, `${basePath}.html`), routeHtml)
+            // Canonical single-copy HTML — bare paths, slash-less paths and
+            // `.html` twins are handled via real HTTP 301 redirects
+            const dir = resolve(distDir, localizedRoutePath)
+            mkdirSync(dir, { recursive: true })
+            writeFileSync(resolve(dir, 'index.html'), routeHtml)
+            count++
           }
         }
       }
@@ -2070,6 +2281,167 @@ function createPrerenderMetaPlugin (projectRoot) {
   }
 }
 
+// * Metadata
+// Cache git dates per projectRoot so virtual:docsector-git-dates and
+// sitemap.xml share a single git walk per build.
+const gitDatesCache = new Map()
+
+/**
+ * Collect git last-commit ISO dates for all Markdown files under `src/pages/`.
+ *
+ * Keys use forward-slash paths relative to `src/pages/`:
+ * e.g. `manual/Bootgly/about/what.overview.en-US.md` or `Homepage.en-US.md`.
+ */
+export async function collectGitDates (projectRoot, { forceRefresh = false } = {}) {
+  const key = resolve(projectRoot)
+  if (!forceRefresh && gitDatesCache.has(key)) {
+    return gitDatesCache.get(key)
+  }
+
+  const job = (async () => {
+    const dates = {}
+    const pagesDir = resolve(projectRoot, 'src', 'pages')
+    if (!existsSync(pagesDir)) return dates
+
+    function tryUnshallow () {
+      try {
+        const isShallow = execFileSync(
+          'git',
+          ['rev-parse', '--is-shallow-repository'],
+          { cwd: projectRoot, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }
+        ).trim()
+
+        if (isShallow === 'true') {
+          console.log('[docsector] Shallow repository detected — fetching full history…')
+          execFileSync('git', ['fetch', '--unshallow'], {
+            cwd: projectRoot,
+            encoding: 'utf-8',
+            stdio: ['pipe', 'pipe', 'pipe'],
+            timeout: 60_000
+          })
+          console.log('[docsector] Repository unshallowed successfully.')
+          return true
+        }
+      } catch {
+        console.warn('[docsector] Could not unshallow repository — will try GitHub API fallback.')
+        return false
+      }
+      return true
+    }
+
+    function getGitHubRepo () {
+      try {
+        const configPath = resolve(projectRoot, 'docsector.config.js')
+        if (!existsSync(configPath)) return null
+
+        const src = readFileSync(configPath, 'utf-8')
+        const repoMatch = src.match(/repo\s*:\s*['"]([^'"]+)['"]/)
+        if (repoMatch) return repoMatch[1]
+
+        const urlMatch = src.match(/editBaseUrl\s*:\s*['"]https:\/\/github\.com\/([^/]+\/[^/]+)\//)
+        if (urlMatch) return urlMatch[1]
+      } catch { /* ignore */ }
+      return null
+    }
+
+    async function collectDatesFromGitHub (repo) {
+      console.log(`[docsector] Fetching file dates from GitHub API (${repo})…`)
+
+      const headers = { 'User-Agent': 'docsector-reader', Accept: 'application/vnd.github+json' }
+      const token = process.env.GITHUB_TOKEN
+      if (token) headers.Authorization = `Bearer ${token}`
+
+      const walkDir = (dir) => {
+        const entries = readdirSync(dir, { withFileTypes: true })
+        let files = []
+        for (const entry of entries) {
+          const fullPath = resolve(dir, entry.name)
+          if (entry.isDirectory()) {
+            files = files.concat(walkDir(fullPath))
+          } else if (entry.name.endsWith('.md')) {
+            files.push(fullPath)
+          }
+        }
+        return files
+      }
+
+      const files = walkDir(pagesDir)
+      let fetched = 0
+
+      for (const fullPath of files) {
+        const relKey = normalizePathForMatch(fullPath.slice(pagesDir.length + 1))
+        const apiPath = `src/pages/${relKey}`
+        const url = `https://api.github.com/repos/${repo}/commits?path=${encodeURIComponent(apiPath)}&per_page=1`
+
+        try {
+          const res = await fetch(url, { headers })
+          if (!res.ok) {
+            if (res.status === 403 || res.status === 429) {
+              console.warn('[docsector] GitHub API rate limit reached — stopping.')
+              break
+            }
+            continue
+          }
+          const commits = await res.json()
+          if (commits.length > 0 && commits[0].commit) {
+            dates[relKey] = commits[0].commit.committer.date
+            fetched++
+          }
+        } catch {
+          // Network error — skip this file
+        }
+      }
+
+      console.log(`[docsector] Fetched dates for ${fetched}/${files.length} files from GitHub API.`)
+    }
+
+    function collectDatesFromGit () {
+      const walkDir = (dir) => {
+        const entries = readdirSync(dir, { withFileTypes: true })
+        for (const entry of entries) {
+          const fullPath = resolve(dir, entry.name)
+          if (entry.isDirectory()) {
+            walkDir(fullPath)
+          } else if (entry.name.endsWith('.md')) {
+            try {
+              const date = execFileSync(
+                'git',
+                ['log', '-1', '--format=%cI', '--', fullPath],
+                { cwd: projectRoot, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }
+              ).trim()
+              if (date) {
+                const relKey = normalizePathForMatch(fullPath.slice(pagesDir.length + 1))
+                dates[relKey] = date
+              }
+            } catch {
+              // git not available or file untracked — skip
+            }
+          }
+        }
+      }
+
+      walkDir(pagesDir)
+    }
+
+    const hasFullHistory = tryUnshallow()
+    collectDatesFromGit()
+
+    const uniqueDates = new Set(Object.values(dates))
+    if (uniqueDates.size <= 1 && Object.keys(dates).length > 1 && !hasFullHistory) {
+      const repo = getGitHubRepo()
+      if (repo) {
+        for (const k of Object.keys(dates)) delete dates[k]
+        await collectDatesFromGitHub(repo)
+      }
+    }
+
+    return dates
+  })()
+
+  gitDatesCache.set(key, job)
+  return job
+}
+
 /**
  * Create a Vite plugin that collects git last-commit dates for all Markdown
  * files under src/pages/ and exposes them as a virtual module.
@@ -2085,168 +2457,10 @@ function createGitDatesPlugin (projectRoot) {
   const resolvedId = '\0' + virtualId
   let dates = {}
 
-  /**
-   * Try to unshallow the repository so `git log` returns real commit dates
-   * instead of the single clone-time date that shallow CI clones produce.
-   */
-  function tryUnshallow () {
-    try {
-      const isShallow = execSync(
-        'git rev-parse --is-shallow-repository',
-        { cwd: projectRoot, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }
-      ).trim()
-
-      if (isShallow === 'true') {
-        console.log('[docsector] Shallow repository detected — fetching full history…')
-        execSync('git fetch --unshallow', {
-          cwd: projectRoot,
-          encoding: 'utf-8',
-          stdio: ['pipe', 'pipe', 'pipe'],
-          timeout: 60_000
-        })
-        console.log('[docsector] Repository unshallowed successfully.')
-        return true
-      }
-    } catch {
-      console.warn('[docsector] Could not unshallow repository — will try GitHub API fallback.')
-      return false
-    }
-    return true // not shallow, full history available
-  }
-
-  /**
-   * Extract the GitHub `owner/repo` slug from the consumer's docsector.config.js.
-   * Looks for `github.editBaseUrl` (e.g. "https://github.com/bootgly/bootgly_docs/edit/…")
-   * or an explicit `github.repo` field (e.g. "bootgly/bootgly_docs").
-   */
-  function getGitHubRepo () {
-    try {
-      const configPath = resolve(projectRoot, 'docsector.config.js')
-      if (!existsSync(configPath)) return null
-
-      const src = readFileSync(configPath, 'utf-8')
-
-      // Explicit repo field: repo: 'owner/repo'
-      const repoMatch = src.match(/repo\s*:\s*['"]([^'"]+)['"]/)
-      if (repoMatch) return repoMatch[1]
-
-      // Derive from editBaseUrl: https://github.com/<owner>/<repo>/edit/…
-      const urlMatch = src.match(/editBaseUrl\s*:\s*['"]https:\/\/github\.com\/([^/]+\/[^/]+)\//)
-      if (urlMatch) return urlMatch[1]
-    } catch { /* ignore */ }
-    return null
-  }
-
-  /**
-   * Fetch last-commit dates from the GitHub API for all .md files under src/pages/.
-   * Uses the unauthenticated commits endpoint (60 req/hr) or authenticated if
-   * GITHUB_TOKEN is set (5 000 req/hr).
-   */
-  async function collectDatesFromGitHub (pagesDir, repo) {
-    console.log(`[docsector] Fetching file dates from GitHub API (${repo})…`)
-
-    const headers = { 'User-Agent': 'docsector-reader', Accept: 'application/vnd.github+json' }
-    const token = process.env.GITHUB_TOKEN
-    if (token) headers.Authorization = `Bearer ${token}`
-
-    const walkDir = (dir) => {
-      const entries = readdirSync(dir, { withFileTypes: true })
-      let files = []
-      for (const entry of entries) {
-        const fullPath = resolve(dir, entry.name)
-        if (entry.isDirectory()) {
-          files = files.concat(walkDir(fullPath))
-        } else if (entry.name.endsWith('.md')) {
-          files.push(fullPath)
-        }
-      }
-      return files
-    }
-
-    const files = walkDir(pagesDir)
-    let fetched = 0
-
-    for (const fullPath of files) {
-      const relKey = fullPath.slice(pagesDir.length + 1)
-      const apiPath = `src/pages/${relKey}`
-      const url = `https://api.github.com/repos/${repo}/commits?path=${encodeURIComponent(apiPath)}&per_page=1`
-
-      try {
-        const res = await fetch(url, { headers })
-        if (!res.ok) {
-          if (res.status === 403 || res.status === 429) {
-            console.warn('[docsector] GitHub API rate limit reached — stopping.')
-            break
-          }
-          continue
-        }
-        const commits = await res.json()
-        if (commits.length > 0 && commits[0].commit) {
-          dates[relKey] = commits[0].commit.committer.date
-          fetched++
-        }
-      } catch {
-        // Network error — skip this file
-      }
-    }
-
-    console.log(`[docsector] Fetched dates for ${fetched}/${files.length} files from GitHub API.`)
-  }
-
-  function collectDatesFromGit (pagesDir) {
-    const walkDir = (dir) => {
-      const entries = readdirSync(dir, { withFileTypes: true })
-      for (const entry of entries) {
-        const fullPath = resolve(dir, entry.name)
-        if (entry.isDirectory()) {
-          walkDir(fullPath)
-        } else if (entry.name.endsWith('.md')) {
-          try {
-            const date = execSync(
-              `git log -1 --format=%cI -- "${fullPath}"`,
-              { cwd: projectRoot, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }
-            ).trim()
-            if (date) {
-              const relKey = fullPath.slice(pagesDir.length + 1)
-              dates[relKey] = date
-            }
-          } catch {
-            // git not available or file untracked — skip
-          }
-        }
-      }
-    }
-
-    walkDir(pagesDir)
-  }
-
-  async function collectDates () {
-    dates = {}
-    const pagesDir = resolve(projectRoot, 'src', 'pages')
-    if (!existsSync(pagesDir)) return
-
-    // 1. Try to unshallow so git log returns real dates
-    const hasFullHistory = tryUnshallow()
-
-    // 2. Collect dates from local git
-    collectDatesFromGit(pagesDir)
-
-    // 3. Check if all dates are the same (sign of shallow clone with no unshallow)
-    const uniqueDates = new Set(Object.values(dates))
-    if (uniqueDates.size <= 1 && Object.keys(dates).length > 1 && !hasFullHistory) {
-      // All files share the same date — likely shallow clone fallback
-      const repo = getGitHubRepo()
-      if (repo) {
-        dates = {}
-        await collectDatesFromGitHub(pagesDir, repo)
-      }
-    }
-  }
-
   return {
     name: 'docsector-git-dates',
     async buildStart () {
-      await collectDates()
+      dates = await collectGitDates(projectRoot)
     },
     resolveId (id) {
       if (id === virtualId) return resolvedId
@@ -2300,6 +2514,53 @@ async function fetchRemoteMarkdown (url, timeoutMs = 8000) {
   }
 }
 
+function extractHomePageMeta (byLang, langs, config = {}, { defaultLang = 'en-US', ownFileLangs = null } = {}) {
+  const homePage = config?.homePage || {}
+  const metaByLang = {}
+
+  const toCleanText = (value) => {
+    if (typeof value === 'string') return value.trim()
+    if (typeof value === 'number') return String(value)
+    return ''
+  }
+
+  const resolveExactConfig = (value, lang) => {
+    if (typeof value === 'string') return value.trim()
+    if (!value || typeof value !== 'object') return ''
+    const raw = value[lang] ?? value['*']
+    return typeof raw === 'string' ? raw.trim() : ''
+  }
+
+  for (const lang of langs) {
+    const content = byLang?.[lang] || ''
+    const fm = typeof content === 'string' ? (parseFrontmatter(content).data || {}) : {}
+    const hasOwnFile = ownFileLangs instanceof Set ? ownFileLangs.has(lang) : true
+
+    let title = ''
+    let seoTitle = ''
+    let description = ''
+    if (hasOwnFile) {
+      title = toCleanText(fm.title) || resolveExactConfig(homePage.title, lang)
+      seoTitle = toCleanText(fm.seoTitle) || resolveExactConfig(homePage.seoTitle, lang)
+      description = toCleanText(fm.desc ?? fm.description) || resolveExactConfig(homePage.description, lang)
+    } else {
+      title = resolveExactConfig(homePage.title, lang) || (lang === defaultLang ? toCleanText(fm.title) : '')
+      seoTitle = resolveExactConfig(homePage.seoTitle, lang) || (lang === defaultLang ? toCleanText(fm.seoTitle) : '')
+      description = resolveExactConfig(homePage.description, lang) || (lang === defaultLang ? toCleanText(fm.desc ?? fm.description) : '')
+    }
+
+    const entry = {}
+    if (title) entry.title = title
+    if (seoTitle) entry.seoTitle = seoTitle
+    if (description) entry.description = description
+    if (Object.keys(entry).length > 0) {
+      metaByLang[lang] = entry
+    }
+  }
+
+  return metaByLang
+}
+
 export async function resolveHomePageSources (projectRoot, config = {}, options = {}) {
   const { logPrefix = '[docsector]' } = options
   const pagesDir = resolve(projectRoot, 'src', 'pages')
@@ -2307,6 +2568,7 @@ export async function resolveHomePageSources (projectRoot, config = {}, options 
   const homePageConfig = getHomePageConfig(config)
 
   const byLang = {}
+  const ownFileLangs = new Set()
   let mode = 'local'
 
   if (homePageConfig.source === 'remote-readme' && homePageConfig.remoteReadmeUrl) {
@@ -2317,7 +2579,13 @@ export async function resolveHomePageSources (projectRoot, config = {}, options 
       }
       mode = 'remote-readme'
       console.log(`\x1b[36m${logPrefix}\x1b[0m Loaded remote README for home page`)
-      return { mode, byLang, defaultLang, langs }
+      return {
+        mode,
+        byLang,
+        metaByLang: extractHomePageMeta(byLang, langs, config, { defaultLang, ownFileLangs }),
+        defaultLang,
+        langs
+      }
     } catch (error) {
       const reason = error?.message || String(error)
       console.warn(`${logPrefix} Failed to load remote README for home page: ${reason}`)
@@ -2332,6 +2600,7 @@ export async function resolveHomePageSources (projectRoot, config = {}, options 
     const homepage = resolve(pagesDir, `Homepage.${lang}.md`)
     if (existsSync(homepage)) {
       byLang[lang] = readFileSync(homepage, 'utf-8')
+      ownFileLangs.add(lang)
       continue
     }
 
@@ -2341,7 +2610,13 @@ export async function resolveHomePageSources (projectRoot, config = {}, options 
     }
   }
 
-  return { mode, byLang, defaultLang, langs }
+  return {
+    mode,
+    byLang,
+    metaByLang: extractHomePageMeta(byLang, langs, config, { defaultLang, ownFileLangs }),
+    defaultLang,
+    langs
+  }
 }
 
 /**
@@ -2495,6 +2770,21 @@ function createIconsPlugin (projectRoot) {
  */
 function createPageTokensPlugin (projectRoot) {
   const pagesPrefix = resolve(projectRoot, 'src', 'pages') + '/'
+  let localeRoutingPromise = null
+
+  const getLocaleRouting = () => {
+    if (!localeRoutingPromise) {
+      localeRoutingPromise = (async () => {
+        const configPath = resolve(projectRoot, 'docsector.config.js')
+        const { default: config = {} } = existsSync(configPath)
+          ? await import(pathToFileURL(configPath).href)
+          : { default: {} }
+        return normalizeLocaleRouting(config)
+      })()
+    }
+
+    return localeRoutingPromise
+  }
 
   return {
     name: 'docsector-page-tokens',
@@ -2511,8 +2801,13 @@ function createPageTokensPlugin (projectRoot) {
       if (/\/Homepage\.[A-Za-z0-9-]+\.md$/.test(path)) return null
       if (!existsSync(path)) return null
 
+      const localeRouting = await getLocaleRouting()
+      const locale = extractLocaleFromMarkdownFilename(path, localeRouting)
       const { compilePageTokens } = await import('./components/page-tokens-compile.js')
-      const compiled = await compilePageTokens(readFileSync(path, 'utf-8'))
+      const compiled = await compilePageTokens(readFileSync(path, 'utf-8'), {
+        locale,
+        localeRouting
+      })
 
       return `export default ${JSON.stringify(compiled)}`
     }
@@ -2523,6 +2818,7 @@ function createHomePageOverridePlugin (projectRoot) {
   const virtualId = 'virtual:docsector-homepage-override'
   const resolvedId = '\0' + virtualId
   let homePageSources = null
+  let localeRouting = null
   let loadPromise = null
 
   const ensureSources = async () => {
@@ -2531,6 +2827,7 @@ function createHomePageOverridePlugin (projectRoot) {
       loadPromise = (async () => {
         const configUrl = pathToFileURL(resolve(projectRoot, 'docsector.config.js')).href
         const { default: config } = await import(configUrl)
+        localeRouting = normalizeLocaleRouting(config)
         homePageSources = await resolveHomePageSources(projectRoot, config, { logPrefix: '[docsector]' })
         return homePageSources
       })().finally(() => {
@@ -2545,13 +2842,16 @@ function createHomePageOverridePlugin (projectRoot) {
   //   createPageTokensPlugin — which deliberately skips Homepage files)
   let isBuild = false
 
-  const compileForBuild = async (content) => {
+  const compileForBuild = async (content, lang) => {
     if (!isBuild || typeof content !== 'string' || content.length === 0) {
       return content
     }
 
     const { compilePageTokens } = await import('./components/page-tokens-compile.js')
-    return await compilePageTokens(content)
+    return await compilePageTokens(content, {
+      locale: lang,
+      localeRouting
+    })
   }
 
   return {
@@ -2577,11 +2877,12 @@ function createHomePageOverridePlugin (projectRoot) {
 
         const compiledByLang = {}
         for (const [lang, content] of Object.entries(byLang)) {
-          compiledByLang[lang] = await compileForBuild(content)
+          compiledByLang[lang] = await compileForBuild(content, lang)
         }
 
         return [
           `export const homePageSourceMode = ${JSON.stringify(sources?.mode || 'local')}`,
+          `export const homePageMeta = ${JSON.stringify(sources?.metaByLang || {})}`,
           `export default ${JSON.stringify(compiledByLang)}`
         ].join('\n')
       }
@@ -2596,7 +2897,7 @@ function createHomePageOverridePlugin (projectRoot) {
       const content = sources.byLang[lang]
       if (typeof content !== 'string') return null
 
-      return `export default ${JSON.stringify(await compileForBuild(content))}`
+      return `export default ${JSON.stringify(await compileForBuild(content, lang))}`
     }
   }
 }
@@ -2698,37 +2999,102 @@ export function reportConfigWarnings (config) {
 
 function createMarkdownEndpointPlugin (projectRoot) {
   const pagesDir = resolve(projectRoot, 'src', 'pages')
+  const pagesDirPrefix = pagesDir.endsWith(sep) ? pagesDir : `${pagesDir}${sep}`
+  const publicDir = resolve(projectRoot, 'public')
+  const publicDirPrefix = publicDir.endsWith(sep) ? publicDir : `${publicDir}${sep}`
 
-  function resolveMarkdownFile (urlPath, lang) {
-    // URL: /manual/Bootgly/about/what/overview.md
+  function resolveRealDirPrefix (dir, fallbackPrefix) {
+    try {
+      const real = realpathSync(dir)
+      return real.endsWith(sep) ? real : `${real}${sep}`
+    } catch {
+      return fallbackPrefix
+    }
+  }
+
+  function isInsideDir (baseDir, lexicalPrefix, candidate) {
+    if (typeof candidate !== 'string' || !candidate.startsWith(lexicalPrefix)) {
+      return false
+    }
+    try {
+      const realBasePrefix = resolveRealDirPrefix(baseDir, lexicalPrefix)
+      const realCandidate = realpathSync(candidate)
+      return realCandidate.startsWith(realBasePrefix)
+    } catch {
+      return false
+    }
+  }
+
+  function hasUnsafePathChars (value) {
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i)
+      if (code <= 0x1f || code === 0x7f || value[i] === '\\') return true
+    }
+    return false
+  }
+
+  function resolveMarkdownFile (urlPath, lang, localeRouting, defaultLang) {
+    // URL: /manual/Bootgly/about/what/overview.md or .../overview.pt-BR.md
+    if (typeof urlPath !== 'string' || !urlPath.endsWith('.md')) return null
+    if (hasUnsafePathChars(urlPath)) return null
+
     // Strip leading slash and trailing .md
-    const clean = urlPath.replace(/^\//, '').replace(/\.md$/, '')
+    let clean = urlPath.replace(/^\/+/, '').replace(/\.md$/, '')
+    let requestedLang = lang
+
+    // ? Support explicit localized `.md` URLs emitted by DPageBar
+    //   (e.g. `/guide/queues/overview.pt-BR.md`)
+    if (localeRouting) {
+      for (const loc of localeRouting.locales) {
+        const suffix = `.${loc.value}`
+        if (clean.toLowerCase().endsWith(suffix.toLowerCase())) {
+          requestedLang = loc.value
+          clean = clean.slice(0, -suffix.length)
+          break
+        }
+      }
+    }
+
+    if (localeRouting && !localeRouting.byLocale.has(requestedLang)) {
+      requestedLang = defaultLang
+    }
+
     // Split into segments: ['manual', 'Bootgly', 'about', 'what', 'overview']
-    const segments = clean.split('/')
+    const segments = clean.split('/').filter(Boolean)
     if (segments.length < 2) return null
+    if (segments.some(seg => seg === '.' || seg === '..')) return null
 
     // Last segment is the subpage (overview, showcase, vs)
     const subpage = segments.pop()
     // Remaining segments form the type + path: 'manual/Bootgly/about/what'
     const basePath = segments.join('/')
 
-    // File: src/pages/manual/Bootgly/about/what.overview.en-US.md
-    const filePath = resolve(pagesDir, `${basePath}.${subpage}.${lang}.md`)
-    if (existsSync(filePath)) return filePath
+    const candidates = requestedLang !== defaultLang
+      ? [requestedLang, defaultLang]
+      : [requestedLang]
+
+    for (const candidateLang of candidates) {
+      // File: src/pages/manual/Bootgly/about/what.overview.en-US.md
+      const filePath = resolve(pagesDir, `${basePath}.${subpage}.${candidateLang}.md`)
+      if (isInsideDir(pagesDir, pagesDirPrefix, filePath) && existsSync(filePath)) {
+        return filePath
+      }
+    }
 
     return null
   }
 
-  function resolveNegotiatedFile (urlPath, lang) {
+  function resolveNegotiatedFile (urlPath, lang, localeRouting, defaultLang) {
     const pathname = (urlPath || '').split('?')[0]
+    const safeLang = (localeRouting && localeRouting.byLocale.has(lang)) ? lang : defaultLang
 
     if (pathname === '/' || pathname === '/index.html') {
-      const homepage = resolve(pagesDir, `Homepage.${lang}.md`)
-      return existsSync(homepage) ? homepage : null
+      const homepage = resolve(pagesDir, `Homepage.${safeLang}.md`)
+      return (isInsideDir(pagesDir, pagesDirPrefix, homepage) && existsSync(homepage)) ? homepage : null
     }
 
     if (pathname.endsWith('.md')) {
-      return resolveMarkdownFile(pathname, lang)
+      return resolveMarkdownFile(pathname, safeLang, localeRouting, defaultLang)
     }
 
     let clean = pathname
@@ -2736,15 +3102,15 @@ function createMarkdownEndpointPlugin (projectRoot) {
     if (clean.endsWith('/')) clean = clean.slice(0, -1)
 
     if (!clean) {
-      const homepage = resolve(pagesDir, `Homepage.${lang}.md`)
-      return existsSync(homepage) ? homepage : null
+      const homepage = resolve(pagesDir, `Homepage.${safeLang}.md`)
+      return (isInsideDir(pagesDir, pagesDirPrefix, homepage) && existsSync(homepage)) ? homepage : null
     }
 
     if (clean.endsWith('/overview') || clean.endsWith('/showcase') || clean.endsWith('/vs')) {
-      return resolveMarkdownFile(`${clean}.md`, lang)
+      return resolveMarkdownFile(`${clean}.md`, safeLang, localeRouting, defaultLang)
     }
 
-    return resolveMarkdownFile(`${clean}/overview.md`, lang)
+    return resolveMarkdownFile(`${clean}/overview.md`, safeLang, localeRouting, defaultLang)
   }
 
   function estimateMarkdownTokens (markdown = '') {
@@ -2756,6 +3122,7 @@ function createMarkdownEndpointPlugin (projectRoot) {
 
     configureServer (server) {
       let defaultLang = 'en-US'
+      let localeRouting = normalizeLocaleRouting({})
       let markdownNegotiationEnabled = true
       let markdownAgentFallback = true
       let homepageByLang = null
@@ -2767,6 +3134,7 @@ function createMarkdownEndpointPlugin (projectRoot) {
           const { default: config } = await import(configUrl)
 
           defaultLang = config.defaultLanguage || config.languages?.[0]?.value || 'en-US'
+          localeRouting = normalizeLocaleRouting(config)
           const markdownNegotiationConfig = config.markdownNegotiation || {}
           markdownNegotiationEnabled = markdownNegotiationConfig.enabled !== false
           markdownAgentFallback = markdownNegotiationConfig.agentFallback !== false
@@ -2787,10 +3155,33 @@ function createMarkdownEndpointPlugin (projectRoot) {
       server.middlewares.use(async (req, res, next) => {
         await configReady
 
-        const url = new URL(req.url, 'http://localhost')
+        // ? Collapse repeated leading slashes so `GET //` or `GET //src/...`
+        //   cannot throw TypeError in `new URL()` or misparse the first segment
+        //   as the URL host. Reject raw backslashes/control chars on `.md` paths
+        //   before WHATWG URL normalizes `\` to `/`.
+        const rawReqUrl = String(req.url || '/').replace(/^\/{2,}/, '/')
+        const rawPathPart = rawReqUrl.split('?')[0]
+        if (rawPathPart.endsWith('.md') && hasUnsafePathChars(rawPathPart)) {
+          res.statusCode = 404
+          res.setHeader('Content-Type', 'text/markdown; charset=utf-8')
+          res.end(AgentSearch.notFound(agentSearch))
+          return
+        }
+        let url
+        try {
+          url = new URL(rawReqUrl, 'http://localhost')
+        } catch {
+          return next()
+        }
         const accept = (req.headers.accept || '').toLowerCase()
         const wantsMarkdown = accept.includes('text/markdown')
-        const lang = url.searchParams.get('lang') || defaultLang
+        const prefixSegMatch = url.pathname.match(/^\/([^/]+)(\/.*)?$/)
+        const prefixDescriptor = prefixSegMatch ? localeRouting.bySegment.get(prefixSegMatch[1].toLowerCase()) : null
+        const unprefixedPathname = prefixDescriptor ? (prefixSegMatch[2] || '/') : url.pathname
+        // ? Strictly validate ?lang= against configured locales to block path traversal
+        const rawQueryLang = url.searchParams.get('lang')
+        const validatedQueryLang = rawQueryLang && localeRouting.byLocale.has(rawQueryLang) ? rawQueryLang : null
+        const lang = validatedQueryLang || prefixDescriptor?.value || defaultLang
 
         // Serve the page-content search index in dev (built at request time)
         const searchIndexMatch = url.pathname.match(/^\/search-index\.([A-Za-z0-9-]+)\.json$/)
@@ -2821,7 +3212,7 @@ function createMarkdownEndpointPlugin (projectRoot) {
           res.end(content)
         }
 
-        const homepagePath = url.pathname === '/' || url.pathname === '/index.html'
+        const homepagePath = unprefixedPathname === '/' || unprefixedPathname === '/index.html'
         const remoteHomepage = homepageByLang?.[lang] || homepageByLang?.[defaultLang] || null
 
         const homepageMarkdownMatch = url.pathname.match(/^\/homepage(?:\.([A-Za-z0-9-]+))?\.md$/i)
@@ -2853,10 +3244,10 @@ function createMarkdownEndpointPlugin (projectRoot) {
             return
           }
 
-          const file = resolveMarkdownFile(url.pathname, lang)
+          const file = resolveMarkdownFile(url.pathname, lang, localeRouting, defaultLang)
           if (!file) {
-            const publicFile = resolve(projectRoot, 'public', url.pathname.replace(/^\/+/, ''))
-            if (existsSync(publicFile)) return next()
+            const publicFile = resolve(publicDir, url.pathname.replace(/^\/+/, ''))
+            if (isInsideDir(publicDir, publicDirPrefix, publicFile) && existsSync(publicFile)) return next()
             sendMarkdown(AgentSearch.notFound(agentSearch), 404)
             return
           }
@@ -2867,7 +3258,8 @@ function createMarkdownEndpointPlugin (projectRoot) {
 
         // Content negotiation for agents requesting markdown explicitly
         if (markdownNegotiationEnabled && wantsMarkdown) {
-          const file = resolveNegotiatedFile(url.pathname, lang)
+          const file = resolveNegotiatedFile(unprefixedPathname, lang, localeRouting, defaultLang)
+            || (lang !== defaultLang ? resolveNegotiatedFile(unprefixedPathname, defaultLang, localeRouting, defaultLang) : null)
           if (file) {
             sendMarkdown(AgentSearch.prepend(buildAgentMarkdown(readFileSync(file, 'utf-8')), agentSearch))
             return
@@ -2881,7 +3273,8 @@ function createMarkdownEndpointPlugin (projectRoot) {
         // Auto-serve markdown to LLM bot crawlers
         const ua = req.headers['user-agent'] || ''
         if (markdownAgentFallback && matchesMarkdownAgentUserAgent(ua)) {
-          const file = resolveNegotiatedFile(url.pathname, lang)
+          const file = resolveNegotiatedFile(unprefixedPathname, lang, localeRouting, defaultLang)
+            || (lang !== defaultLang ? resolveNegotiatedFile(unprefixedPathname, defaultLang, localeRouting, defaultLang) : null)
           if (file) {
             sendMarkdown(AgentSearch.prepend(buildAgentMarkdown(readFileSync(file, 'utf-8')), agentSearch))
             return
@@ -2934,30 +3327,88 @@ function collectAiSearchIndexEntries ({ pagesDir, pageEntries = [], defaultLang 
   return entries
 }
 
-function collectStandardSitemapEntries ({ pagesDir, pageEntries = [], defaultLang = 'en-US' } = {}) {
-  const entries = [
-    { path: '/', priority: '1.0' }
-  ]
-  const seenPaths = new Set(['/'])
+export function collectStandardSitemapEntries ({
+  pagesDir,
+  pageEntries = [],
+  defaultLang = 'en-US',
+  config = null,
+  gitDates = {},
+  siteUrl = ''
+} = {}) {
+  const localeRouting = config
+    ? normalizeLocaleRouting(config)
+    : normalizeLocaleRouting({ defaultLanguage: defaultLang, languages: [{ value: defaultLang }] })
+  const renderLocales = localeRouting.strategy === 'no_prefix'
+    ? [localeRouting.byLocale.get(localeRouting.defaultLocale)]
+    : localeRouting.locales
 
+  const toLastmod = (iso) => (typeof iso === 'string' && iso.length >= 10 ? iso.slice(0, 10) : undefined)
+
+  const entries = []
+  const seenPaths = new Set()
+
+  // @ Homepages (one per URL locale, with reciprocal hreflang alternates & git lastmod)
+  const homeAlternates = buildHreflangAlternates({
+    siteUrl,
+    canonicalPath: '/',
+    routing: localeRouting
+  })
+  for (const localeEntry of renderLocales) {
+    const lang = localeEntry?.value || defaultLang
+    const homePath = localizePath('/', lang, localeRouting)
+    if (seenPaths.has(homePath)) continue
+    seenPaths.add(homePath)
+
+    const lastmod = toLastmod(gitDates[`Homepage.${lang}.md`] || gitDates[`Homepage.${defaultLang}.md`])
+    entries.push({
+      path: homePath,
+      priority: '1.0',
+      ...(lastmod ? { lastmod } : {}),
+      ...(homeAlternates.length > 0 ? { alternates: homeAlternates } : {})
+    })
+  }
+
+  // @ Document pages (excluding empty & shortcut pages)
   for (const entry of pageEntries) {
     const { page } = entry
     if (page?.config === null) continue
     if (page?.config?.status === 'empty') continue
+    const linkTarget = typeof page?.config?.link?.to === 'string' ? page.config.link.to.trim() : ''
+    if (linkTarget.length > 0) continue
 
     const subpages = ['overview']
     if (page?.config?.subpages?.showcase) subpages.push('showcase')
     if (page?.config?.subpages?.vs) subpages.push('vs')
 
     for (const subpage of subpages) {
-      const srcFile = resolveMarkdownSourceFile(pagesDir, entry, subpage, defaultLang)
-      if (!existsSync(srcFile)) continue
+      const defaultSrcFile = resolveMarkdownSourceFile(pagesDir, entry, subpage, defaultLang)
+      const hasAnySource = existsSync(defaultSrcFile) || renderLocales.some(
+        loc => existsSync(resolveMarkdownSourceFile(pagesDir, entry, subpage, loc.value))
+      )
+      if (!hasAnySource) continue
 
-      const routePath = buildPageRoutePath(entry, subpage, { leadingSlash: true })
-      if (seenPaths.has(routePath)) continue
+      const canonicalRoutePath = `${buildPageRoutePath(entry, subpage, { leadingSlash: true })}/`
+      const alternates = buildHreflangAlternates({
+        siteUrl,
+        canonicalPath: canonicalRoutePath,
+        routing: localeRouting
+      })
+      const sourceRoot = entry?.sourceRoot ? `${String(entry.sourceRoot).replace(/^\/+|\/+$/g, '')}/` : ''
+      const baseKey = `${sourceRoot}${entry.book}${entry.pagePath}.${subpage}`
 
-      seenPaths.add(routePath)
-      entries.push({ path: routePath })
+      for (const localeEntry of renderLocales) {
+        const lang = localeEntry?.value || defaultLang
+        const localizedPath = localizePath(canonicalRoutePath, lang, localeRouting)
+        if (seenPaths.has(localizedPath)) continue
+        seenPaths.add(localizedPath)
+
+        const lastmod = toLastmod(gitDates[`${baseKey}.${lang}.md`] || gitDates[`${baseKey}.${defaultLang}.md`])
+        entries.push({
+          path: localizedPath,
+          ...(lastmod ? { lastmod } : {}),
+          ...(alternates.length > 0 ? { alternates } : {})
+        })
+      }
     }
   }
 
@@ -3087,7 +3538,15 @@ function createMarkdownBuildPlugin (projectRoot) {
       const sitemapEnabled = sitemapConfig.enabled !== false
 
       if (sitemapEnabled) {
-        const sitemapEntries = collectStandardSitemapEntries({ pagesDir, pageEntries, defaultLang })
+        const gitDates = await collectGitDates(projectRoot)
+        const sitemapEntries = collectStandardSitemapEntries({
+          pagesDir,
+          pageEntries,
+          defaultLang,
+          config,
+          gitDates,
+          siteUrl
+        })
         const sitemap = createSitemap({
           entries: sitemapEntries,
           generatedAt,
@@ -3164,7 +3623,7 @@ function createMarkdownBuildPlugin (projectRoot) {
       // Generate _headers file for Cloudflare Pages (append if exists)
       const headersPath = resolve(distDir, '_headers')
       const searchLink = AgentSearch.link(agentSearch)
-      const headersRule = `/*.md\n  Content-Type: text/markdown; charset=utf-8\n${searchLink ? `  Link: ${searchLink}\n` : ''}`
+      const headersRule = `/*.md\n  Content-Type: text/markdown; charset=utf-8\n  X-Robots-Tag: noindex\n${searchLink ? `  Link: ${searchLink}\n` : ''}`
       if (existsSync(headersPath)) {
         const existing = readFileSync(headersPath, 'utf-8')
         if (!existing.includes('*.md')) {
@@ -3275,300 +3734,50 @@ function createMarkdownBuildPlugin (projectRoot) {
         }
       }
 
+      const canonicalRedirectTable = buildCanonicalRedirectTable({ pageEntries, config })
+
+      // Static `_redirects` fallback for static-only hosts and builds with
+      // `markdownNegotiation: false` (Cloudflare Pages ignores `_redirects`
+      // whenever `_middleware.js` claims `/*`, and executes it otherwise).
+      {
+        const staticRedirects = renderStaticRedirects(canonicalRedirectTable)
+        if (staticRedirects) {
+          const redirectsPath = resolve(distDir, '_redirects')
+          const existingRedirects = existsSync(redirectsPath) ? readFileSync(redirectsPath, 'utf-8') : ''
+          const marker = '# Docsector canonical 301 redirects'
+          if (!existingRedirects.includes(marker)) {
+            const trimmedExisting = existingRedirects.trimEnd()
+            const mergedRedirects = trimmedExisting
+              ? `${trimmedExisting}\n\n${marker}\n${staticRedirects}`
+              : `${marker}\n${staticRedirects}`
+            writeFileSync(redirectsPath, mergedRedirects)
+            console.log(`\x1b[36m[docsector]\x1b[0m Generated static canonical 301 rules at _redirects`)
+          }
+        }
+      }
+
       if (markdownNegotiationEnabled || webBotAuthEnabled) {
         const functionsDir = resolve(projectRoot, 'functions')
         mkdirSync(functionsDir, { recursive: true })
-
-        const middlewareCode = `const LLM_BOT_PATTERN = new RegExp(${JSON.stringify(MARKDOWN_AGENT_USER_AGENT_SOURCE)}, 'i')
-
-const DEFAULT_LANG = ${JSON.stringify(defaultLang)}
-const MARKDOWN_ENABLED = ${markdownNegotiationEnabled ? 'true' : 'false'}
-const AGENT_FALLBACK = ${markdownAgentFallback ? 'true' : 'false'}
-const SEARCH_LINK = ${JSON.stringify(searchLink)}
-const NOT_FOUND_MARKDOWN = ${JSON.stringify(AgentSearch.notFound(agentSearch))}
-const WEB_BOT_AUTH_ENABLED = ${webBotAuthEnabled ? 'true' : 'false'}
-const WEB_BOT_AUTH_DIRECTORY_PATH = ${JSON.stringify(webBotAuthDirectoryPath)}
-const WEB_BOT_AUTH_JWKS_ENV = ${JSON.stringify(webBotAuthJwksEnv)}
-const WEB_BOT_AUTH_PRIVATE_JWK_ENV = ${JSON.stringify(webBotAuthPrivateJwkEnv)}
-const WEB_BOT_AUTH_KEY_ID_ENV = ${JSON.stringify(webBotAuthKeyIdEnv)}
-const WEB_BOT_AUTH_STATIC_KEY_ID = ${JSON.stringify(webBotAuthStaticKeyId)}
-const WEB_BOT_AUTH_SIGNATURE_MAX_AGE = ${webBotAuthSignatureMaxAge}
-const WEB_BOT_AUTH_SIGNATURE_LABEL = ${JSON.stringify(webBotAuthSignatureLabel)}
-
-const textEncoder = new TextEncoder()
-
-function bytesToBase64 (bytes) {
-  let binary = ''
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i])
-  }
-  return btoa(binary)
-}
-
-function bytesToBase64Url (bytes) {
-  return bytesToBase64(bytes).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '')
-}
-
-async function sha256 (input) {
-  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(input))
-  return new Uint8Array(digest)
-}
-
-async function computeJwkThumbprint (jwk) {
-  if (!jwk || jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519' || !jwk.x) {
-    return null
-  }
-
-  const canonical = JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x })
-  const digest = await sha256(canonical)
-  return bytesToBase64Url(digest)
-}
-
-function parseJsonEnv (env, key) {
-  const raw = env?.[key]
-  if (!raw || typeof raw !== 'string') {
-    return null
-  }
-
-  try {
-    return JSON.parse(raw)
-  } catch {
-    return null
-  }
-}
-
-function badWebBotAuthResponse (message, status = 500) {
-  return new Response(JSON.stringify({ error: message }), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store'
-    }
-  })
-}
-
-async function importEd25519PrivateKey (privateJwk) {
-  if (!privateJwk || privateJwk.kty !== 'OKP' || privateJwk.crv !== 'Ed25519' || !privateJwk.d || !privateJwk.x) {
-    return null
-  }
-
-  return crypto.subtle.importKey(
-    'jwk',
-    privateJwk,
-    { name: 'Ed25519' },
-    false,
-    ['sign']
-  )
-}
-
-async function signDirectoryResponse ({ authority, keyId, created, expires, privateKey }) {
-  const params = '("@authority";req);created=' + created + ';expires=' + expires + ';keyid="' + keyId + '";alg="ed25519";tag="http-message-signatures-directory"'
-  const signatureInput = WEB_BOT_AUTH_SIGNATURE_LABEL + '=' + params
-  const base = '"@authority";req: ' + authority + '\\n"@signature-params": ' + params
-  const signature = await crypto.subtle.sign('Ed25519', privateKey, textEncoder.encode(base))
-
-  return {
-    signatureInput,
-    signature: WEB_BOT_AUTH_SIGNATURE_LABEL + '=:' + bytesToBase64(new Uint8Array(signature)) + ':'
-  }
-}
-
-async function handleWebBotAuthDirectory (request, env, pathname) {
-  if (!WEB_BOT_AUTH_ENABLED || pathname !== WEB_BOT_AUTH_DIRECTORY_PATH) {
-    return null
-  }
-
-  const jwks = parseJsonEnv(env, WEB_BOT_AUTH_JWKS_ENV)
-  if (!jwks || !Array.isArray(jwks.keys) || jwks.keys.length === 0) {
-    return badWebBotAuthResponse('Missing or invalid JWKS in env var ' + WEB_BOT_AUTH_JWKS_ENV)
-  }
-
-  const privateJwk = parseJsonEnv(env, WEB_BOT_AUTH_PRIVATE_JWK_ENV)
-  if (!privateJwk) {
-    return badWebBotAuthResponse('Missing or invalid private JWK in env var ' + WEB_BOT_AUTH_PRIVATE_JWK_ENV)
-  }
-
-  const privateKey = await importEd25519PrivateKey(privateJwk)
-  if (!privateKey) {
-    return badWebBotAuthResponse('Private JWK must be an Ed25519 OKP key with d and x')
-  }
-
-  const selectedPublicJwk = jwks.keys.find((key) => key && key.kty === 'OKP' && key.crv === 'Ed25519' && typeof key.x === 'string')
-  if (!selectedPublicJwk) {
-    return badWebBotAuthResponse('JWKS must include at least one Ed25519 public JWK')
-  }
-
-  const envKeyId = env?.[WEB_BOT_AUTH_KEY_ID_ENV]
-  const computedKeyId = await computeJwkThumbprint(selectedPublicJwk)
-  const keyId = envKeyId || WEB_BOT_AUTH_STATIC_KEY_ID || selectedPublicJwk.kid || computedKeyId
-  if (!keyId) {
-    return badWebBotAuthResponse('Unable to resolve keyid for directory signature')
-  }
-
-  const created = Math.floor(Date.now() / 1000)
-  const expires = created + WEB_BOT_AUTH_SIGNATURE_MAX_AGE
-  const authority = new URL(request.url).host
-
-  const signedHeaders = await signDirectoryResponse({
-    authority,
-    keyId,
-    created,
-    expires,
-    privateKey
-  })
-
-  const body = JSON.stringify(jwks, null, 2) + '\\n'
-  const headers = new Headers({
-    'Content-Type': 'application/http-message-signatures-directory+json',
-    'Cache-Control': 'public, max-age=60',
-    Signature: signedHeaders.signature,
-    'Signature-Input': signedHeaders.signatureInput
-  })
-
-  if (request.method === 'HEAD') {
-    return new Response(null, { status: 200, headers })
-  }
-
-  return new Response(body, { status: 200, headers })
-}
-
-function wantsMarkdown (request) {
-  const accept = (request.headers.get('accept') || '').toLowerCase()
-  return accept.includes('text/markdown')
-}
-
-function estimateTokens (markdown = '') {
-  return Math.max(1, Math.ceil(markdown.length / 4))
-}
-
-function shouldBypass (pathname) {
-  if (pathname === '/mcp' || pathname.startsWith('/mcp/')) return true
-  if (pathname === '/assistant' || pathname.startsWith('/assistant/')) return true
-  if (pathname === '/feedback') return true
-  if (pathname.startsWith('/.well-known/')) return true
-  return /\\.(js|css|map|png|jpg|jpeg|gif|webp|svg|ico|woff2?|ttf|eot|xml|json|txt)$/i.test(pathname)
-}
-
-function resolveMarkdownPath (pathname, lang) {
-  if (!pathname) return null
-  if (pathname.endsWith('.md')) return pathname
-  if (pathname === '/' || pathname === '/index.html') return '/homepage.' + lang + '.md'
-
-  let clean = pathname
-  if (clean.endsWith('/index.html')) clean = clean.slice(0, -11)
-  if (clean.endsWith('/')) clean = clean.slice(0, -1)
-
-  if (!clean) return '/homepage.' + lang + '.md'
-  if (clean.endsWith('/overview') || clean.endsWith('/showcase') || clean.endsWith('/vs')) {
-    return clean + '.md'
-  }
-
-  return clean + '/overview.md'
-}
-
-function withSearchLink (response) {
-  if (!SEARCH_LINK || !response) return response
-  const existingLink = response.headers.get('link') || ''
-  if (existingLink.includes('rel="search"')) return response
-  const contentType = response.headers.get('content-type') || ''
-  if (!/^text\\/(?:html|markdown)\\b/i.test(contentType)) return response
-
-  const headers = new Headers(response.headers)
-  headers.append('Link', SEARCH_LINK)
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers
-  })
-}
-
-function notFoundMarkdownResponse (request, varyAccept) {
-  const headers = new Headers({
-    'Content-Type': 'text/markdown; charset=utf-8',
-    'x-markdown-tokens': String(estimateTokens(NOT_FOUND_MARKDOWN))
-  })
-  if (varyAccept) headers.set('Vary', 'Accept')
-  if (SEARCH_LINK) headers.append('Link', SEARCH_LINK)
-  return new Response(request.method === 'HEAD' ? null : NOT_FOUND_MARKDOWN, {
-    status: 404,
-    headers
-  })
-}
-
-export async function onRequest (context) {
-  const { request, env, next } = context
-
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return next()
-  }
-
-  const url = new URL(request.url)
-  const webBotAuthResponse = await handleWebBotAuthDirectory(request, env, url.pathname)
-  if (webBotAuthResponse) {
-    return webBotAuthResponse
-  }
-
-  if (!MARKDOWN_ENABLED) {
-    return withSearchLink(await next())
-  }
-
-  if (shouldBypass(url.pathname)) {
-    return next()
-  }
-
-  if (url.pathname.endsWith('.md')) {
-    if (url.pathname === '/404.md') {
-      return notFoundMarkdownResponse(request, false)
-    }
-    const assetResponse = await next()
-    if (assetResponse.status === 404) {
-      return notFoundMarkdownResponse(request, false)
-    }
-    return withSearchLink(assetResponse)
-  }
-
-  const ua = request.headers.get('user-agent') || ''
-  const acceptMarkdown = wantsMarkdown(request)
-  const fallbackMarkdown = AGENT_FALLBACK && LLM_BOT_PATTERN.test(ua)
-  if (!acceptMarkdown && !fallbackMarkdown) {
-    return withSearchLink(await next())
-  }
-
-  const lang = url.searchParams.get('lang') || DEFAULT_LANG
-  const markdownPath = resolveMarkdownPath(url.pathname, lang)
-  if (!markdownPath) {
-    return withSearchLink(await next())
-  }
-
-  const markdownUrl = new URL(url.toString())
-  markdownUrl.pathname = markdownPath
-  const markdownRequest = new Request(markdownUrl.toString(), { headers: request.headers, method: 'GET' })
-  const markdownResponse = await env.ASSETS.fetch(markdownRequest)
-  if (!markdownResponse.ok) {
-    const fallbackResponse = await next()
-    if (fallbackResponse.status === 404) {
-      return notFoundMarkdownResponse(request, true)
-    }
-    return withSearchLink(fallbackResponse)
-  }
-
-  const markdown = await markdownResponse.text()
-  const headers = new Headers(markdownResponse.headers)
-  headers.set('Content-Type', 'text/markdown; charset=utf-8')
-  const vary = headers.get('Vary')
-  headers.set('Vary', vary ? vary + ', Accept' : 'Accept')
-  headers.set('x-markdown-tokens', String(estimateTokens(markdown)))
-  if (SEARCH_LINK && !(headers.get('link') || '').includes('rel="search"')) {
-    headers.append('Link', SEARCH_LINK)
-  }
-
-  if (request.method === 'HEAD') {
-    return new Response(null, { status: markdownResponse.status, headers })
-  }
-
-  return new Response(markdown, { status: markdownResponse.status, headers })
-}
-`
+        const middlewareLocaleRouting = normalizeLocaleRouting(config)
+        const middlewareCode = renderMiddlewareCode({
+          siteUrl,
+          defaultLang,
+          localeRouting: middlewareLocaleRouting,
+          markdownNegotiationEnabled,
+          markdownAgentFallback,
+          searchLink,
+          notFoundMarkdown: AgentSearch.notFound(agentSearch),
+          canonicalRedirectTable,
+          webBotAuthEnabled,
+          webBotAuthDirectoryPath,
+          webBotAuthJwksEnv,
+          webBotAuthPrivateJwkEnv,
+          webBotAuthKeyIdEnv,
+          webBotAuthStaticKeyId,
+          webBotAuthSignatureMaxAge,
+          webBotAuthSignatureLabel
+        })
 
         writeFileSync(resolve(functionsDir, '_middleware.js'), middlewareCode)
         console.log(`\x1b[36m[docsector]\x1b[0m Generated runtime middleware at functions/_middleware.js`)
@@ -3962,6 +4171,581 @@ export async function onRequest (context) {
       }
     }
   }
+}
+
+/**
+ * Generate the Cloudflare Pages runtime `functions/_middleware.js` module.
+ *
+ * Exported so unit tests can directly execute the generated `onRequest()`
+ * handler against mocked `env.ASSETS` and `next()` fixtures.
+ */
+export function renderMiddlewareCode ({
+  siteUrl = '',
+  defaultLang = 'en-US',
+  localeRouting = null,
+  markdownNegotiationEnabled = true,
+  markdownAgentFallback = true,
+  searchLink = '',
+  notFoundMarkdown = '# Not Found\n',
+  canonicalRedirectTable = {},
+  webBotAuthEnabled = false,
+  webBotAuthDirectoryPath = '/.well-known/http-message-signatures-directory',
+  webBotAuthJwksEnv = 'WEB_BOT_AUTH_JWKS',
+  webBotAuthPrivateJwkEnv = 'WEB_BOT_AUTH_PRIVATE_JWK',
+  webBotAuthKeyIdEnv = 'WEB_BOT_AUTH_KEY_ID',
+  webBotAuthStaticKeyId = null,
+  webBotAuthSignatureMaxAge = 300,
+  webBotAuthSignatureLabel = 'sig1'
+} = {}) {
+  const routing = localeRouting || normalizeLocaleRouting({ defaultLanguage: defaultLang })
+  const localeByPrefixMap = Object.fromEntries(
+    routing.locales
+      .filter(item => item.segment)
+      .map(item => [item.segment, item.value])
+  )
+  const prefixByLocaleMap = Object.fromEntries(
+    routing.locales.map(item => [item.value, item.prefix])
+  )
+  const table = {
+    strategy: canonicalRedirectTable?.strategy || routing.strategy,
+    defaultPrefix: canonicalRedirectTable?.defaultPrefix || '',
+    prefixes: Array.isArray(canonicalRedirectTable?.prefixes) ? canonicalRedirectTable.prefixes : [...routing.prefixes],
+    canonicalRoutes: Array.isArray(canonicalRedirectTable?.canonicalRoutes) ? canonicalRedirectTable.canonicalRoutes : [],
+    redirectMap: canonicalRedirectTable?.redirectMap || {}
+  }
+
+  return `const LLM_BOT_PATTERN = new RegExp(${JSON.stringify(MARKDOWN_AGENT_USER_AGENT_SOURCE)}, 'i')
+
+const SITE_URL = ${JSON.stringify(String(siteUrl || '').replace(/\/+$/g, ''))}
+const DEFAULT_LANG = ${JSON.stringify(defaultLang)}
+const LOCALE_BY_PREFIX = ${JSON.stringify(localeByPrefixMap)}
+const PREFIX_BY_LOCALE = ${JSON.stringify(prefixByLocaleMap)}
+const MARKDOWN_ENABLED = ${markdownNegotiationEnabled ? 'true' : 'false'}
+const AGENT_FALLBACK = ${markdownAgentFallback ? 'true' : 'false'}
+const SEARCH_LINK = ${JSON.stringify(searchLink)}
+const NOT_FOUND_MARKDOWN = ${JSON.stringify(notFoundMarkdown)}
+const CANONICAL_REDIRECT_STRATEGY = ${JSON.stringify(table.strategy)}
+const CANONICAL_DEFAULT_PREFIX = ${JSON.stringify(table.defaultPrefix)}
+const CANONICAL_LOCALE_PREFIXES = ${JSON.stringify(table.prefixes)}
+const CANONICAL_ROUTES = new Set(${JSON.stringify(table.canonicalRoutes)})
+const CANONICAL_REDIRECT_MAP = ${JSON.stringify(table.redirectMap)}
+const WEB_BOT_AUTH_ENABLED = ${webBotAuthEnabled ? 'true' : 'false'}
+const WEB_BOT_AUTH_DIRECTORY_PATH = ${JSON.stringify(webBotAuthDirectoryPath)}
+const WEB_BOT_AUTH_JWKS_ENV = ${JSON.stringify(webBotAuthJwksEnv)}
+const WEB_BOT_AUTH_PRIVATE_JWK_ENV = ${JSON.stringify(webBotAuthPrivateJwkEnv)}
+const WEB_BOT_AUTH_KEY_ID_ENV = ${JSON.stringify(webBotAuthKeyIdEnv)}
+const WEB_BOT_AUTH_STATIC_KEY_ID = ${JSON.stringify(webBotAuthStaticKeyId)}
+const WEB_BOT_AUTH_SIGNATURE_MAX_AGE = ${webBotAuthSignatureMaxAge}
+const WEB_BOT_AUTH_SIGNATURE_LABEL = ${JSON.stringify(webBotAuthSignatureLabel)}
+
+const textEncoder = new TextEncoder()
+
+function bytesToBase64 (bytes) {
+  let binary = ''
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i])
+  }
+  return btoa(binary)
+}
+
+function bytesToBase64Url (bytes) {
+  return bytesToBase64(bytes).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '')
+}
+
+async function sha256 (input) {
+  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(input))
+  return new Uint8Array(digest)
+}
+
+async function computeJwkThumbprint (jwk) {
+  if (!jwk || jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519' || !jwk.x) {
+    return null
+  }
+
+  const canonical = JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x })
+  const digest = await sha256(canonical)
+  return bytesToBase64Url(digest)
+}
+
+function parseJsonEnv (env, key) {
+  const raw = env?.[key]
+  if (!raw || typeof raw !== 'string') {
+    return null
+  }
+
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
+}
+
+function badWebBotAuthResponse (message, status = 500) {
+  return new Response(JSON.stringify({ error: message }), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store'
+    }
+  })
+}
+
+async function importEd25519PrivateKey (privateJwk) {
+  if (!privateJwk || privateJwk.kty !== 'OKP' || privateJwk.crv !== 'Ed25519' || !privateJwk.d || !privateJwk.x) {
+    return null
+  }
+
+  return crypto.subtle.importKey(
+    'jwk',
+    privateJwk,
+    { name: 'Ed25519' },
+    false,
+    ['sign']
+  )
+}
+
+async function signDirectoryResponse ({ authority, keyId, created, expires, privateKey }) {
+  const params = '("@authority";req);created=' + created + ';expires=' + expires + ';keyid="' + keyId + '";alg="ed25519";tag="http-message-signatures-directory"'
+  const signatureInput = WEB_BOT_AUTH_SIGNATURE_LABEL + '=' + params
+  const base = '"@authority";req: ' + authority + '\\n"@signature-params": ' + params
+  const signature = await crypto.subtle.sign('Ed25519', privateKey, textEncoder.encode(base))
+
+  return {
+    signatureInput,
+    signature: WEB_BOT_AUTH_SIGNATURE_LABEL + '=:' + bytesToBase64(new Uint8Array(signature)) + ':'
+  }
+}
+
+async function handleWebBotAuthDirectory (request, env, pathname) {
+  if (!WEB_BOT_AUTH_ENABLED || pathname !== WEB_BOT_AUTH_DIRECTORY_PATH) {
+    return null
+  }
+
+  const jwks = parseJsonEnv(env, WEB_BOT_AUTH_JWKS_ENV)
+  if (!jwks || !Array.isArray(jwks.keys) || jwks.keys.length === 0) {
+    return badWebBotAuthResponse('Missing or invalid JWKS in env var ' + WEB_BOT_AUTH_JWKS_ENV)
+  }
+
+  const privateJwk = parseJsonEnv(env, WEB_BOT_AUTH_PRIVATE_JWK_ENV)
+  if (!privateJwk) {
+    return badWebBotAuthResponse('Missing or invalid private JWK in env var ' + WEB_BOT_AUTH_PRIVATE_JWK_ENV)
+  }
+
+  const privateKey = await importEd25519PrivateKey(privateJwk)
+  if (!privateKey) {
+    return badWebBotAuthResponse('Private JWK must be an Ed25519 OKP key with d and x')
+  }
+
+  const selectedPublicJwk = jwks.keys.find((key) => key && key.kty === 'OKP' && key.crv === 'Ed25519' && typeof key.x === 'string')
+  if (!selectedPublicJwk) {
+    return badWebBotAuthResponse('JWKS must include at least one Ed25519 public JWK')
+  }
+
+  const envKeyId = env?.[WEB_BOT_AUTH_KEY_ID_ENV]
+  const computedKeyId = await computeJwkThumbprint(selectedPublicJwk)
+  const keyId = envKeyId || WEB_BOT_AUTH_STATIC_KEY_ID || selectedPublicJwk.kid || computedKeyId
+  if (!keyId) {
+    return badWebBotAuthResponse('Unable to resolve keyid for directory signature')
+  }
+
+  const created = Math.floor(Date.now() / 1000)
+  const expires = created + WEB_BOT_AUTH_SIGNATURE_MAX_AGE
+  const authority = new URL(request.url).host
+
+  const signedHeaders = await signDirectoryResponse({
+    authority,
+    keyId,
+    created,
+    expires,
+    privateKey
+  })
+
+  const body = JSON.stringify(jwks, null, 2) + '\\n'
+  const headers = new Headers({
+    'Content-Type': 'application/http-message-signatures-directory+json',
+    'Cache-Control': 'public, max-age=60',
+    Signature: signedHeaders.signature,
+    'Signature-Input': signedHeaders.signatureInput
+  })
+
+  if (request.method === 'HEAD') {
+    return new Response(null, { status: 200, headers })
+  }
+
+  return new Response(body, { status: 200, headers })
+}
+
+function wantsMarkdown (request) {
+  const accept = (request.headers.get('accept') || '').toLowerCase()
+  return accept.includes('text/markdown')
+}
+
+function estimateTokens (markdown = '') {
+  return Math.max(1, Math.ceil(markdown.length / 4))
+}
+
+function applyLocalePrefix (target, prefix) {
+  if (!prefix || /^https?:\\/\\//i.test(target)) return target
+  if (target === '/') return prefix + '/'
+  const lowerFirst = target.slice(1).split('/')[0]?.toLowerCase() || ''
+  if (CANONICAL_LOCALE_PREFIXES.includes(lowerFirst)) return target
+  return prefix + target
+}
+
+function resolveCanonicalRedirect (pathname) {
+  if (typeof pathname !== 'string' || pathname === '' || !pathname.startsWith('/')) return null
+  if (pathname === '/404.html' || pathname === '/404.md') return null
+
+  let normalized = pathname.replace(/\\/{2,}/g, '/')
+  let strippedHtml = false
+
+  if (normalized.endsWith('/index.html')) {
+    normalized = normalized.slice(0, -10) || '/'
+    strippedHtml = true
+  } else if (normalized.endsWith('.html')) {
+    normalized = normalized.slice(0, -5) || '/'
+    strippedHtml = true
+  }
+
+  let matchedPrefix = ''
+  let unprefixed = normalized
+  const segMatch = normalized.match(/^\\/([^/]+)(\\/.*)?$/)
+  if (segMatch) {
+    const segLower = segMatch[1].toLowerCase()
+    if (CANONICAL_LOCALE_PREFIXES.includes(segLower)) {
+      matchedPrefix = '/' + segLower
+      unprefixed = segMatch[2] || '/'
+    }
+  }
+
+  if (unprefixed === '/') {
+    if (matchedPrefix) {
+      const canonical = matchedPrefix + '/'
+      return pathname === canonical ? null : canonical
+    }
+    if (CANONICAL_REDIRECT_STRATEGY === 'prefix' && CANONICAL_DEFAULT_PREFIX) {
+      return CANONICAL_DEFAULT_PREFIX + '/'
+    }
+    return (pathname === '/' && !strippedHtml) ? null : '/'
+  }
+
+  const trimmed = unprefixed.replace(/\\/+$/, '') || '/'
+  const effectivePrefix = matchedPrefix || (CANONICAL_REDIRECT_STRATEGY === 'prefix' ? CANONICAL_DEFAULT_PREFIX : '')
+
+  if (Object.prototype.hasOwnProperty.call(CANONICAL_REDIRECT_MAP, trimmed)) {
+    const target = applyLocalePrefix(CANONICAL_REDIRECT_MAP[trimmed], effectivePrefix)
+    return target === pathname ? null : target
+  }
+
+  if (CANONICAL_ROUTES.has(trimmed)) {
+    const canonical = applyLocalePrefix(trimmed + '/', effectivePrefix)
+    return pathname === canonical ? null : canonical
+  }
+
+  return null
+}
+
+function stripControlChars (value) {
+  const text = String(value || '')
+  let out = ''
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code > 0x1f && code !== 0x7f) out += text[i]
+  }
+  return out
+}
+
+function buildRedirectLocation (target, search = '') {
+  if (typeof target !== 'string' || target === '') return '/'
+  const cleanTarget = stripControlChars(target).trim()
+  if (cleanTarget === '') return '/'
+  if (/^https?:\\/\\//i.test(cleanTarget)) return cleanTarget
+
+  const hashIdx = cleanTarget.indexOf('#')
+  const beforeHashRaw = hashIdx === -1 ? cleanTarget : cleanTarget.slice(0, hashIdx)
+  const hash = hashIdx === -1 ? '' : cleanTarget.slice(hashIdx)
+  const queryIdx = beforeHashRaw.indexOf('?')
+  const rawPathname = queryIdx === -1 ? beforeHashRaw : beforeHashRaw.slice(0, queryIdx)
+  const existingQuery = queryIdx === -1 ? '' : beforeHashRaw.slice(queryIdx)
+  const safePathname = rawPathname.replace(/\\\\/g, '/').replace(/^\\/+/, '/') || '/'
+  const beforeHash = (safePathname.startsWith('/') ? safePathname : ('/' + safePathname)) + existingQuery
+
+  const cleanSearch = stripControlChars(typeof search === 'string' ? search : '')
+  const incoming = cleanSearch.startsWith('?') ? cleanSearch.slice(1) : cleanSearch
+  if (!incoming) return beforeHash + hash
+
+  const sep = beforeHash.includes('?') ? '&' : '?'
+
+  return beforeHash + sep + incoming + hash
+}
+
+function redirect301 (target, search = '') {
+  const location = buildRedirectLocation(target, search)
+  return new Response(null, {
+    status: 301,
+    headers: {
+      Location: location,
+      'Cache-Control': 'public, max-age=3600'
+    }
+  })
+}
+
+function shouldBypass (pathname) {
+  if (pathname === '/mcp' || pathname.startsWith('/mcp/')) return true
+  if (pathname === '/assistant' || pathname.startsWith('/assistant/')) return true
+  if (pathname === '/feedback') return true
+  if (pathname.startsWith('/.well-known/')) return true
+  return /\\.(js|css|map|png|jpg|jpeg|gif|webp|svg|ico|woff2?|ttf|eot|xml|json|txt)$/i.test(pathname)
+}
+
+function resolveMarkdownCandidates (pathname, queryLang) {
+  if (!pathname) return []
+  if (pathname.endsWith('.md')) return [pathname]
+
+  let clean = pathname.replace(/\\/{2,}/g, '/')
+  if (clean.endsWith('/index.html')) clean = clean.slice(0, -11) || '/'
+  if (clean.length > 1 && clean.endsWith('/')) clean = clean.slice(0, -1)
+
+  const validatedQueryLang = typeof queryLang === 'string' && Object.prototype.hasOwnProperty.call(PREFIX_BY_LOCALE, queryLang)
+    ? queryLang
+    : ''
+
+  let lang = validatedQueryLang || DEFAULT_LANG
+  const segMatch = clean.match(/^\\/([^/]+)(\\/.*)?$/)
+  if (segMatch) {
+    const segKey = segMatch[1].toLowerCase()
+    const segLocale = Object.prototype.hasOwnProperty.call(LOCALE_BY_PREFIX, segKey)
+      ? LOCALE_BY_PREFIX[segKey]
+      : null
+    if (segLocale) {
+      if (!validatedQueryLang) lang = segLocale
+      clean = segMatch[2] || '/'
+    }
+  }
+
+  if (!clean || clean === '/') {
+    return lang !== DEFAULT_LANG
+      ? ['/homepage.' + lang + '.md', '/homepage.md']
+      : ['/homepage.' + DEFAULT_LANG + '.md', '/homepage.md']
+  }
+
+  const base = (clean.endsWith('/overview') || clean.endsWith('/showcase') || clean.endsWith('/vs'))
+    ? clean
+    : (clean + '/overview')
+
+  return lang !== DEFAULT_LANG
+    ? [base + '.' + lang + '.md', base + '.md']
+    : [base + '.md', base + '.' + DEFAULT_LANG + '.md']
+}
+
+function resolveDefaultMarkdownFallbackPath (pathname) {
+  if (typeof pathname !== 'string' || !pathname.endsWith('.md')) return null
+  const withoutExt = pathname.slice(0, -3)
+  for (const localeKey of Object.keys(PREFIX_BY_LOCALE)) {
+    if (localeKey === DEFAULT_LANG) continue
+    const suffix = '.' + localeKey
+    if (withoutExt.toLowerCase().endsWith(suffix.toLowerCase())) {
+      return withoutExt.slice(0, -suffix.length) + '.md'
+    }
+  }
+  return null
+}
+
+function resolveCanonicalUrlForMarkdown (pathname, origin) {
+  if (typeof pathname !== 'string' || !pathname.endsWith('.md') || pathname === '/404.md') return null
+  if (/[\\x00-\\x1f\\x7f<>\\\\"]/.test(pathname)) return null
+
+  const normalizedPathname = pathname.replace(/\\/{2,}/g, '/')
+  const baseUrl = String(SITE_URL || origin || '')
+    .replace(/[\\x00-\\x1f\\x7f<>"]/g, '')
+    .trim()
+    .replace(/\\/+$/g, '')
+  const withoutExt = normalizedPathname.slice(0, -3)
+  let matchedLocale = DEFAULT_LANG
+  let cleanBase = withoutExt
+
+  for (const localeKey of Object.keys(PREFIX_BY_LOCALE)) {
+    const suffix = '.' + localeKey
+    if (withoutExt.toLowerCase().endsWith(suffix.toLowerCase())) {
+      matchedLocale = localeKey
+      cleanBase = withoutExt.slice(0, -suffix.length)
+      break
+    }
+  }
+
+  const prefix = Object.prototype.hasOwnProperty.call(PREFIX_BY_LOCALE, matchedLocale)
+    ? PREFIX_BY_LOCALE[matchedLocale]
+    : ''
+  const normalizedBase = cleanBase
+    ? (cleanBase.startsWith('/') ? cleanBase : ('/' + cleanBase)).replace(/\\/{2,}/g, '/').replace(/\\/+$/, '')
+    : '/'
+  const isHomepage = !normalizedBase || normalizedBase === '/' || normalizedBase.toLowerCase() === '/homepage'
+  if (!isHomepage && !CANONICAL_ROUTES.has(normalizedBase)) {
+    return null
+  }
+
+  const canonicalPath = isHomepage
+    ? (prefix ? (prefix + '/') : '/')
+    : (prefix + normalizedBase + '/')
+
+  return baseUrl + canonicalPath
+}
+
+function withMarkdownSeoHeaders (response, pathname, origin) {
+  if (!response) return response
+  const headers = new Headers(response.headers)
+  headers.set('X-Robots-Tag', 'noindex')
+  const canonicalUrl = resolveCanonicalUrlForMarkdown(pathname, origin)
+  if (canonicalUrl) {
+    headers.append('Link', '<' + canonicalUrl + '>; rel="canonical"')
+  }
+  if (SEARCH_LINK && !(headers.get('link') || '').includes('rel="search"')) {
+    headers.append('Link', SEARCH_LINK)
+  }
+  return new Response(response.status === 304 ? null : response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers
+  })
+}
+
+function withSearchLink (response) {
+  if (!SEARCH_LINK || !response) return response
+  const existingLink = response.headers.get('link') || ''
+  if (existingLink.includes('rel="search"')) return response
+  const contentType = response.headers.get('content-type') || ''
+  if (!/^text\\/(?:html|markdown)\\b/i.test(contentType)) return response
+
+  const headers = new Headers(response.headers)
+  headers.append('Link', SEARCH_LINK)
+  return new Response(response.status === 304 ? null : response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers
+  })
+}
+
+function notFoundMarkdownResponse (request, varyAccept) {
+  const headers = new Headers({
+    'Content-Type': 'text/markdown; charset=utf-8',
+    'x-markdown-tokens': String(estimateTokens(NOT_FOUND_MARKDOWN))
+  })
+  if (varyAccept) headers.set('Vary', 'Accept')
+  if (SEARCH_LINK) headers.append('Link', SEARCH_LINK)
+  return new Response(request.method === 'HEAD' ? null : NOT_FOUND_MARKDOWN, {
+    status: 404,
+    headers
+  })
+}
+
+export async function onRequest (context) {
+  const { request, env, next } = context
+
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return next()
+  }
+
+  const url = new URL(request.url)
+  const webBotAuthResponse = await handleWebBotAuthDirectory(request, env, url.pathname)
+  if (webBotAuthResponse) {
+    return webBotAuthResponse
+  }
+
+  if (!MARKDOWN_ENABLED) {
+    if (!shouldBypass(url.pathname)) {
+      const redirectTarget = resolveCanonicalRedirect(url.pathname)
+      if (redirectTarget) {
+        return redirect301(redirectTarget, url.search)
+      }
+    }
+    return withSearchLink(await next())
+  }
+
+  if (shouldBypass(url.pathname)) {
+    return next()
+  }
+
+  if (url.pathname.endsWith('.md')) {
+    if (url.pathname === '/404.md') {
+      return notFoundMarkdownResponse(request, false)
+    }
+    const assetResponse = await next()
+    if (assetResponse.status === 404) {
+      const fallbackPath = resolveDefaultMarkdownFallbackPath(url.pathname)
+      if (fallbackPath && env?.ASSETS?.fetch) {
+        const fallbackUrl = new URL(url.toString())
+        fallbackUrl.pathname = fallbackPath
+        const fallbackRes = await env.ASSETS.fetch(new Request(fallbackUrl.toString(), {
+          headers: request.headers,
+          method: request.method
+        }))
+        if (fallbackRes.ok || fallbackRes.status === 304) {
+          return withMarkdownSeoHeaders(fallbackRes, url.pathname, url.origin)
+        }
+      }
+      return notFoundMarkdownResponse(request, false)
+    }
+    return withMarkdownSeoHeaders(assetResponse, url.pathname, url.origin)
+  }
+
+  const ua = request.headers.get('user-agent') || ''
+  const acceptMarkdown = wantsMarkdown(request)
+  const fallbackMarkdown = AGENT_FALLBACK && LLM_BOT_PATTERN.test(ua)
+  if (!acceptMarkdown && !fallbackMarkdown) {
+    const redirectTarget = resolveCanonicalRedirect(url.pathname)
+    if (redirectTarget) {
+      return redirect301(redirectTarget, url.search)
+    }
+    return withSearchLink(await next())
+  }
+
+  const candidates = resolveMarkdownCandidates(url.pathname, url.searchParams.get('lang') || '')
+  let markdownResponse = null
+  const subrequestHeaders = new Headers(request.headers)
+  // ? Strip conditional validators on internal asset subrequests so negotiated
+  //   markdown always receives a 200 body (for x-markdown-tokens & Vary: Accept)
+  subrequestHeaders.delete('if-none-match')
+  subrequestHeaders.delete('if-modified-since')
+  for (const candidatePath of candidates) {
+    const markdownUrl = new URL(url.toString())
+    markdownUrl.pathname = candidatePath
+    const markdownRequest = new Request(markdownUrl.toString(), { headers: subrequestHeaders, method: 'GET' })
+    const fetched = await env.ASSETS.fetch(markdownRequest)
+    if (fetched.ok) {
+      markdownResponse = fetched
+      break
+    }
+  }
+
+  if (!markdownResponse) {
+    const redirectTarget = resolveCanonicalRedirect(url.pathname)
+    if (redirectTarget) {
+      return redirect301(redirectTarget, url.search)
+    }
+    const fallbackResponse = await next()
+    if (fallbackResponse.status === 404) {
+      return notFoundMarkdownResponse(request, true)
+    }
+    return withSearchLink(fallbackResponse)
+  }
+
+  const markdown = await markdownResponse.text()
+  const headers = new Headers(markdownResponse.headers)
+  headers.set('Content-Type', 'text/markdown; charset=utf-8')
+  const vary = headers.get('Vary')
+  headers.set('Vary', vary ? vary + ', Accept' : 'Accept')
+  headers.set('x-markdown-tokens', String(estimateTokens(markdown)))
+  if (SEARCH_LINK && !(headers.get('link') || '').includes('rel="search"')) {
+    headers.append('Link', SEARCH_LINK)
+  }
+
+  if (request.method === 'HEAD') {
+    return new Response(null, { status: markdownResponse.status, headers })
+  }
+
+  return new Response(markdown, { status: markdownResponse.status, headers })
+}
+`
 }
 
 const PAGES_ROUTES_EXCLUDES = Object.freeze([
@@ -4491,7 +5275,7 @@ export function createQuasarConfig (options = {}) {
         ...vitePlugins
       ],
 
-      extendViteConf (viteConf) {
+      extendViteConf (viteConf, invoke) {
         viteConf.resolve = viteConf.resolve || {}
         viteConf.resolve.alias = viteConf.resolve.alias || {}
 
@@ -4640,6 +5424,40 @@ export function createQuasarConfig (options = {}) {
         if (typeof userExtendViteConf === 'function') {
           userExtendViteConf(viteConf)
         }
+
+        // ? Coalesce fragmented Vue/Quasar micro-chunks into 2 stable vendor
+        //   bundles on client builds (chains any consumer manualChunks first,
+        //   keeps mermaid/katex/xterm/prism/markdown-it lazy-loaded, and skips
+        //   SSR builds where vue/quasar may be externalized).
+        const isServerBuild = Boolean(invoke?.isServer || viteConf.build?.ssr)
+        if (!isServerBuild) {
+          viteConf.build = viteConf.build || {}
+          viteConf.build.rollupOptions = viteConf.build.rollupOptions || {}
+          const existingOutput = viteConf.build.rollupOptions.output
+          if (!Array.isArray(existingOutput)) {
+            const output = existingOutput || {}
+            // ? Preserve consumer object-form manualChunks ({ 'vendor-x': ['pkg'] })
+            //   untouched; only wrap undefined or function-form manualChunks.
+            if (output.manualChunks === undefined || typeof output.manualChunks === 'function') {
+              const userManualChunks = typeof output.manualChunks === 'function' ? output.manualChunks : null
+              output.manualChunks = (id, meta) => {
+                if (userManualChunks) {
+                  const custom = userManualChunks(id, meta)
+                  if (custom !== undefined) return custom
+                }
+                const normalized = String(id || '').replace(/\\/g, '/')
+                if (/\/node_modules\/(?:vue|@vue|vue-router|vuex|vue-i18n|@intlify)\//.test(normalized)) {
+                  return 'vendor-vue'
+                }
+                if (/\/node_modules\/quasar\//.test(normalized)) {
+                  return 'vendor-quasar'
+                }
+                return undefined
+              }
+            }
+            viteConf.build.rollupOptions.output = output
+          }
+        }
       }
     },
 
@@ -4664,7 +5482,13 @@ export function createQuasarConfig (options = {}) {
       // through if theme-init fails — following the OS being the sane default.
       // It cannot carry the preference itself: Quasar serializes framework.config
       // with JSON.stringify, so it is always a build-time literal.
-      config: { dark: 'auto' },
+      config: {
+        dark: 'auto',
+        // ? App.vue owns <html lang dir> via Quasar Meta so SSR emits one
+        //   single lang attribute per locale instead of duplicating Quasar
+        //   Lang's static default lang="en-US"
+        lang: { noHtmlAttrs: true }
+      },
       lang: 'en-US',
       // SVG icons for Quasar internals — dynamic names resolve through the
       // iconMapFn registered in boot/icons.js

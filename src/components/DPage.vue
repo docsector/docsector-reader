@@ -14,6 +14,7 @@ import { normalizeAiAssistantConfig } from '../ai-assistant/config'
 import { getAssistantRightRailState } from '../ai-assistant/layout'
 import { resolveRoutePageLayout } from '../page-layout'
 import { normalizeSponsorsConfig } from '../sponsors/config'
+import { normalizeLocaleRouting, stripLocalePrefix } from '../i18n/routing'
 
 import DPageAnchor from './DPageAnchor.vue'
 import DFooterOutlet from './DFooterOutlet.vue'
@@ -30,6 +31,7 @@ const router = useRouter()
 const route = useRoute()
 const $q = useQuasar()
 const { locale } = useI18n()
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
 
 const { scrolling, navigate, anchor: scrollToAnchor } = useNavigator()
 
@@ -44,10 +46,9 @@ const props = defineProps({
   }
 })
 
-const pageScrollArea = ref(null)
+const pageContent = ref(null)
 const pageContainer = ref(null)
 const submenu = ref(null)
-const submenuHeight = ref('36px')
 const readingProgress = ref(getReadingProgressState())
 const routeHashScrollTimeout = ref(null)
 const assistantConfig = normalizeAiAssistantConfig(docsectorConfig)
@@ -56,6 +57,7 @@ const assistantEnabled = assistantConfig.enabled === true
 const sponsors = normalizeSponsorsConfig(docsectorConfig)
 const pageLayout = computed(() => resolveRoutePageLayout(route))
 const showSubmenu = computed(() => pageLayout.value.submenu)
+const submenuHeight = ref(showSubmenu.value ? '36px' : '0px')
 const showToc = computed(() => pageLayout.value.toc)
 const showPageMeta = computed(() => !props.disableNav && pageLayout.value.footer)
 const isFullwidthContent = computed(() => pageLayout.value.contentWidth === 'fullwidth')
@@ -63,24 +65,36 @@ const isFullwidthContent = computed(() => pageLayout.value.contentWidth === 'ful
 //   guessed offset left the server-rendered page taller than the viewport, so
 //   the root showed a scrollbar until the client measured the header
 const headerHeight = inject(HEADER_HEIGHT_KEY, null)
+const measuredHeaderHeight = ref(`${headerHeight?.value ?? 111}px`)
 const pageMinHeight = ref(resolvePageMinHeight(headerHeight?.value, showSubmenu.value))
 
-const getPageScrollContainer = () => {
-  return pageScrollArea.value?.$el?.querySelector('.q-scrollarea__container') || null
+const getDocumentScrollMetrics = () => {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return null
+  }
+
+  const docEl = document.documentElement
+  const body = document.body
+
+  return {
+    scrollTop: window.scrollY || docEl.scrollTop || body?.scrollTop || 0,
+    scrollHeight: Math.max(docEl.scrollHeight || 0, body?.scrollHeight || 0),
+    clientHeight: window.innerHeight || docEl.clientHeight || 0
+  }
 }
 
 const syncReadingProgress = (scrollTop = null) => {
-  const container = getPageScrollContainer()
+  const metrics = getDocumentScrollMetrics()
 
-  if (!container) {
+  if (!metrics) {
     readingProgress.value = getReadingProgressState()
     return
   }
 
   readingProgress.value = getReadingProgressState({
-    scrollTop: scrollTop ?? container.scrollTop,
-    scrollHeight: container.scrollHeight,
-    clientHeight: container.clientHeight
+    scrollTop: scrollTop ?? metrics.scrollTop,
+    scrollHeight: metrics.scrollHeight,
+    clientHeight: metrics.clientHeight
   })
 }
 
@@ -93,10 +107,11 @@ const updatePageMinHeight = () => {
   }
 
   const pageContainerStyles = window.getComputedStyle(pageContainerEl)
-  const headerHeight = Number.parseFloat(pageContainerStyles.paddingTop) || 0
+  const resolvedHeaderHeight = Math.max(0, Math.round(Number.parseFloat(pageContainerStyles.paddingTop) || 0))
   const measuredSubmenuHeight = showSubmenu.value ? (submenuEl?.offsetHeight || 0) : 0
-  const totalOffset = Math.max(0, Math.round(headerHeight + (showSubmenu.value ? measuredSubmenuHeight : 0)))
+  const totalOffset = Math.max(0, Math.round(resolvedHeaderHeight + (showSubmenu.value ? measuredSubmenuHeight : 0)))
 
+  measuredHeaderHeight.value = `${resolvedHeaderHeight}px`
   pageMinHeight.value = `calc(100vh - ${totalOffset}px)`
   submenuHeight.value = `${showSubmenu.value ? Math.max(36, Math.round(measuredSubmenuHeight)) : 0}px`
   syncReadingProgress()
@@ -127,14 +142,17 @@ const scheduleRouteHashScroll = () => {
 }
 
 const overview = computed(() => route.matched[0].path)
+const overviewTo = computed(() => `${overview.value.replace(/\/+$/, '')}/overview/`)
 const showcase = computed(() => {
   const showcase = route.matched[0].meta.subpages.showcase
   return showcase ? overview.value + '/showcase' : false
 })
+const showcaseTo = computed(() => showcase.value ? `${showcase.value.replace(/\/+$/, '')}/` : '')
 const vs = computed(() => {
   const vs = route.matched[0].meta.subpages.vs
   return vs ? overview.value + '/vs' : false
 })
+const vsTo = computed(() => vs.value ? `${vs.value.replace(/\/+$/, '')}/` : '')
 const layoutMeta = computed({
   get: () => store.state.layout.meta,
   set: (value) => store.commit('layout/setMeta', value)
@@ -205,12 +223,19 @@ const backToTopRightOffset = computed(() => {
   return rightRailState.value.backToTopRightOffset
 })
 const currentMarkdownUrl = computed(() => {
+  const origin = typeof window !== 'undefined' && window.location?.origin
+    ? window.location.origin
+    : String(docsectorConfig.siteUrl || '').replace(/\/+$/g, '')
+
   if (store.state.page.base === 'home') {
-    return `${window.location.origin}/Homepage.${locale.value}.md`
+    return `${origin}/homepage.${locale.value}.md`
   }
 
-  const path = route.path.replace(/\/+$/, '')
-  return `${window.location.origin}${path || '/homepage'}.md`
+  const path = stripLocalePrefix(route.path, localeRouting).replace(/\/+$/, '')
+  const file = locale.value !== localeRouting.defaultLocale
+    ? `${path || '/homepage'}.${locale.value}.md`
+    : `${path || '/homepage'}.md`
+  return `${origin}${file}`
 })
 const currentPageTitle = computed(() => {
   const data = route.matched?.[0]?.meta?.data || route.meta?.data || {}
@@ -275,99 +300,22 @@ const isSameEffectivePage = (from, to) => {
   return normalizeRoutePath(from?.path) === normalizeRoutePath(to?.path)
 }
 
-const subroute = (to) => {
-  const base = '/' + store.state.page.base
-  const relative = store.state.page.relative
-  let path = base
-
-  if (to !== '/') {
-    path += to + '/'
+const onSubpageClick = (event, to) => {
+  if (store.state.page.relative === to) {
+    event?.preventDefault?.()
+    router.push({ hash: '#0' })
   }
-
-  if (relative === to) {
-    return router.push({ hash: '#0' })
-  }
-
-  router.push(path)
-  return true
 }
 
 const resetPageScroll = () => {
-  getPageScrollContainer()?.style.removeProperty(ANCHOR_SCROLL_EXTRA_BOTTOM_PROPERTY)
+  if (typeof document !== 'undefined') {
+    document.documentElement.style.removeProperty(ANCHOR_SCROLL_EXTRA_BOTTOM_PROPERTY)
+  }
 
-  if (pageScrollArea.value !== null) {
-    pageScrollArea.value.setScrollPosition('vertical', 0, 0)
+  if (typeof window !== 'undefined') {
+    window.scrollTo(0, 0)
   }
   syncReadingProgress(0)
-}
-
-const isEditableTarget = (target) => {
-  if (!(target instanceof HTMLElement)) {
-    return false
-  }
-
-  if (target.isContentEditable) {
-    return true
-  }
-
-  return ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
-}
-
-const handleMainScrollKeys = (event) => {
-  const handledKeys = ['Home', 'End', 'PageUp', 'PageDown', 'ArrowUp', 'ArrowDown']
-
-  if (!handledKeys.includes(event.key)) {
-    return
-  }
-
-  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) {
-    return
-  }
-
-  if (isEditableTarget(event.target)) {
-    return
-  }
-
-  const container = getPageScrollContainer()
-  if (!container) {
-    return
-  }
-
-  const currentTop = container.scrollTop
-  const maxTop = Math.max(0, container.scrollHeight - container.clientHeight)
-  const lineStep = Math.max(40, Math.floor(container.clientHeight * 0.08))
-  const pageStep = Math.max(120, Math.floor(container.clientHeight * 0.9))
-
-  let nextTop = currentTop
-  switch (event.key) {
-    case 'Home':
-      nextTop = 0
-      break
-    case 'End':
-      nextTop = maxTop
-      break
-    case 'PageUp':
-      nextTop = Math.max(0, currentTop - pageStep)
-      break
-    case 'PageDown':
-      nextTop = Math.min(maxTop, currentTop + pageStep)
-      break
-    case 'ArrowUp':
-      nextTop = Math.max(0, currentTop - lineStep)
-      break
-    case 'ArrowDown':
-      nextTop = Math.min(maxTop, currentTop + lineStep)
-      break
-  }
-
-  event.preventDefault()
-
-  if (pageScrollArea.value?.setScrollPosition) {
-    pageScrollArea.value.setScrollPosition('vertical', nextTop, 0)
-    return
-  }
-
-  container.scrollTop = nextTop
 }
 
 const handleContentAnchorClick = (event) => {
@@ -428,8 +376,6 @@ watch(() => $q.screen.width, (width) => {
 }, { immediate: true })
 
 onMounted(() => {
-
-  window.addEventListener('keydown', handleMainScrollKeys)
   window.addEventListener('resize', schedulePageMinHeightUpdate)
   nextTick(() => {
     schedulePageMinHeightUpdate()
@@ -455,7 +401,6 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleMainScrollKeys)
   window.removeEventListener('resize', schedulePageMinHeightUpdate)
 
   if (routeHashScrollTimeout.value) {
@@ -484,7 +429,8 @@ watch(() => route.fullPath, () => {
   ref="pageContainer"
   :style="{
     '--d-page-min-height': pageMinHeight,
-    '--d-submenu-height': submenuHeight
+    '--d-submenu-height': submenuHeight,
+    '--d-header-height': measuredHeaderHeight
   }"
   :class="[
     `d-page-layout--${pageLayout.mode}`,
@@ -507,21 +453,24 @@ watch(() => route.fullPath, () => {
             no-caps flat
             :class="pActive('/overview')"
             :label="$t('submenu.overview')" icon="pageview"
-            @click="subroute('/overview')"
+            :to="overviewTo"
+            @click="onSubpageClick($event, '/overview')"
           />
           <q-btn
             v-if="showcase"
             no-caps flat
             :class="pActive('/showcase')"
             :label="$t('submenu.showcase')" icon="play_circle_filled"
-            @click="subroute('/showcase')"
+            :to="showcaseTo"
+            @click="onSubpageClick($event, '/showcase')"
           />
           <q-btn
             v-if="vs"
             no-caps flat
             :class="pActive('/vs')"
             :label="$t('submenu.versus')" icon="compare"
-            @click="subroute('/vs')"
+            :to="vsTo"
+            @click="onSubpageClick($event, '/vs')"
           />
         </q-btn-group>
       </q-toolbar-title>
@@ -531,18 +480,21 @@ watch(() => route.fullPath, () => {
     </div>
   </q-toolbar>
 
+  <!-- ? Native document scroll (no 100vh QScrollArea trap): the article flows
+       at full document height so mobile browsers and Googlebot Smartphone render
+       the entire page instead of clipping at one viewport (412×732px). -->
   <!-- ? v-show pairs with the right rail's v-if: content and drawer appear in
        the same patch (Vue settles all layout math before the browser paints),
        so the page never paints wide and then re-wraps — zero layout shift -->
   <q-page id="page" v-show="layoutSettled">
-    <q-scroll-area class="content" :class="main" ref="pageScrollArea">
+    <div class="content d-page-content" :class="main" ref="pageContent">
       <div id="scroll-container" :class="isFullwidthContent ? 'd-scroll-container--fullwidth' : null" @click="handleContentAnchorClick">
         <slot />
       </div>
       <d-page-meta v-if="showPageMeta" />
       <d-footer-outlet />
-      <q-scroll-observer @scroll="handlePageScroll" :debounce="300" />
-    </q-scroll-area>
+    </div>
+    <q-scroll-observer @scroll="handlePageScroll" :debounce="300" />
   </q-page>
 
   <div
@@ -588,8 +540,10 @@ watch(() => route.fullPath, () => {
   >
     <div class="d-right-rail">
       <div v-if="showToc && rightRailState.showToc" class="d-right-rail__toc" :style="{ width: `${rightRailState.tocWidth}px` }">
-        <d-page-anchor id="anchor" />
-        <d-page-sponsors v-if="sponsors.visible" :sponsors="sponsors" />
+        <q-scroll-area class="d-right-rail__toc-scroll">
+          <d-page-anchor id="anchor" />
+          <d-page-sponsors v-if="sponsors.visible" :sponsors="sponsors" />
+        </q-scroll-area>
       </div>
       <q-separator v-if="showToc && rightRailState.showToc && rightRailState.showAssistant" vertical />
       <d-assistant-panel
@@ -655,19 +609,16 @@ watch(() => route.fullPath, () => {
   //   min-height (server-rendered, before the client measures) both read it
   --d-submenu-min-height: 36px
 
-.content,
-.content > div.scroll
-  min-height: var(--d-page-min-height, calc(100vh - 86px))
-
-.content > div.scroll > div.q-scrollarea__content
+.content
   --d-page-content-padding-x: 15px
   --d-page-content-padding-bottom: calc(15px + var(--d-anchor-scroll-extra-bottom, 0px) + env(safe-area-inset-bottom, 0px))
   --d-footer-outlet-padding-x: var(--d-page-content-padding-x)
   --d-footer-outlet-padding-bottom: var(--d-page-content-padding-bottom)
+  min-height: var(--d-page-min-height, calc(100vh - 86px))
   max-width: 100%
   box-sizing: border-box
 
-.content:not(.no-padding) > div.scroll > div.q-scrollarea__content
+.content:not(.no-padding)
   padding: var(--d-page-content-padding-x)
   padding-bottom: var(--d-page-content-padding-bottom)
 
@@ -777,6 +728,9 @@ body.body--dark .d-mobile-anchor-dialog .d-mobile-anchor-dialog__panel--sponsore
 
 #submenu
   min-height: var(--d-submenu-min-height)
+  position: sticky
+  top: var(--d-header-height, 111px)
+  z-index: 100
   padding: 0
   box-shadow: 0 2px 4px -1px rgba(0,0,0,0.2), 0 4px 5px rgba(0,0,0,0.14), 0 1px 6px rgba(0,0,0,0.12)
   overflow: visible
@@ -805,6 +759,10 @@ body.body--dark .d-mobile-anchor-dialog .d-mobile-anchor-dialog__panel--sponsore
   .toolbar-container
     overflow: visible
 
+.d-right-rail-drawer
+  .q-drawer__content
+    overflow: hidden
+
 .d-right-rail
   height: 100%
   display: flex
@@ -814,7 +772,11 @@ body.body--dark .d-mobile-anchor-dialog .d-mobile-anchor-dialog__panel--sponsore
   &__toc
     height: 100%
     min-width: 0
-    overflow: auto
+    overflow: hidden
+
+  &__toc-scroll
+    width: 100%
+    height: 100%
 
   &__assistant
     height: 100%

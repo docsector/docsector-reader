@@ -1,9 +1,27 @@
 import { route } from 'quasar/wrappers'
 import { createRouter, createMemoryHistory, createWebHistory, createWebHashHistory } from 'vue-router'
 import routes from './routes'
+import docsectorConfig from 'docsector.config.js'
 
-import { loadRouteSources } from '../i18n/sources'
+import { loadRouteSources, syncI18nLocale } from '../i18n/sources'
+import { normalizeLocaleRouting, resolveLocaleFromPath } from '../i18n/routing'
 import { setupChunkReload } from '../composables/useUpdateCheck'
+
+const localeRouting = normalizeLocaleRouting(docsectorConfig)
+
+function resolveSubpageFromRoute (to) {
+  const childSubpage = to.matched?.[1]?.meta?.subpage
+  if (typeof childSubpage === 'string' && childSubpage.length > 0) {
+    return childSubpage
+  }
+
+  const segment = String(to.path || '').replace(/\/+$/, '').split('/').pop()
+  if (segment === 'overview' || segment === 'showcase' || segment === 'vs') {
+    return segment
+  }
+
+  return 'overview'
+}
 
 /*
  * If not building with SSR mode, you can
@@ -29,10 +47,25 @@ export default route(function (/* { store, ssrContext } */) {
     history: createHistory(process.env.MODE === 'ssr' ? void 0 : process.env.VUE_ROUTER_BASE)
   })
 
-  // Lazy page sources: merge the target page's markdown (every locale) into
-  // vue-i18n before the page renders. No-op when sources were bundled eagerly.
+  // Lazy page sources & URL locale sync: load only the active locale + subpage
+  // markdown into vue-i18n BEFORE flipping locale, avoiding an empty-content
+  // flash during cross-locale navigation. No-op when sources were bundled eagerly.
   Router.beforeResolve(async (to) => {
-    await loadRouteSources(to.matched[0]?.meta)
+    const matchedMeta = to.matched[0]?.meta
+    const targetLocale = localeRouting.strategy === 'no_prefix'
+      ? null
+      : (matchedMeta?.locale || resolveLocaleFromPath(to.path, localeRouting))
+    const targetSubpage = resolveSubpageFromRoute(to)
+
+    await loadRouteSources(matchedMeta, {
+      locale: targetLocale,
+      subpage: targetSubpage,
+      router: Router
+    })
+
+    if (targetLocale) {
+      syncI18nLocale(targetLocale, Router)
+    }
   })
 
   // After a redeploy, hashed chunks of the bundle a stale tab is running no

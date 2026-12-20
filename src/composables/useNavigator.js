@@ -28,9 +28,22 @@ export default function useNavigator() {
     return target?.scrollTop || 0
   }
 
+  const getStickyTopOffset = () => {
+    if (typeof document === 'undefined') {
+      return 0
+    }
+
+    const header = document.querySelector('header.q-header')
+    const submenu = document.getElementById('submenu')
+    const headerHeight = header ? header.getBoundingClientRect().height : 0
+    const submenuHeight = submenu ? submenu.getBoundingClientRect().height : 0
+
+    return Math.max(0, Math.round(headerHeight + submenuHeight))
+  }
+
   const getScrollTargetRectTop = (target) => {
     if (target === window) {
-      return 0
+      return getStickyTopOffset()
     }
 
     return target?.getBoundingClientRect?.().top || 0
@@ -51,21 +64,33 @@ export default function useNavigator() {
   }
 
   const syncAnchorScrollExtraBottom = (scrollTarget, offsetTop) => {
-    if (!(scrollTarget instanceof HTMLElement)) {
+    const isWindow = scrollTarget === window
+    const styleHost = isWindow
+      ? (typeof document !== 'undefined' ? document.documentElement : null)
+      : (scrollTarget instanceof HTMLElement ? scrollTarget : null)
+
+    if (!(styleHost instanceof HTMLElement)) {
       return
     }
 
+    const scrollHeight = isWindow
+      ? Math.max(document.documentElement.scrollHeight || 0, document.body?.scrollHeight || 0)
+      : scrollTarget.scrollHeight
+    const clientHeight = isWindow
+      ? (window.innerHeight || document.documentElement.clientHeight || 0)
+      : scrollTarget.clientHeight
+
     const extraBottom = getAnchorScrollExtraBottom({
       offsetTop,
-      scrollHeight: scrollTarget.scrollHeight,
-      clientHeight: scrollTarget.clientHeight,
-      currentExtraBottom: Number.parseFloat(scrollTarget.style.getPropertyValue(ANCHOR_SCROLL_EXTRA_BOTTOM_PROPERTY) || '')
+      scrollHeight,
+      clientHeight,
+      currentExtraBottom: Number.parseFloat(styleHost.style.getPropertyValue(ANCHOR_SCROLL_EXTRA_BOTTOM_PROPERTY) || '')
     })
 
-    setAnchorScrollExtraBottom(scrollTarget, extraBottom)
+    setAnchorScrollExtraBottom(styleHost, extraBottom)
 
     if (extraBottom > 0) {
-      void scrollTarget.scrollHeight
+      void styleHost.scrollHeight
     }
   }
 

@@ -16,7 +16,11 @@ export default {
       const secondRoutePath = routeMatched[1]?.path || ''
       const routeMeta = routeMatched[0]?.meta || {}
 
-      const base = firstRoutePath === '/' ? 'home' : firstRoutePath.substr(1)
+      // ? Use canonicalPath (locale-prefix-free) so `page/base` and `i18n/*`
+      //   resolve the same message tree regardless of URL locale prefix (`/pt/...`)
+      const canonicalFirstPath = routeMeta.canonicalPath || firstRoutePath
+      const isHome = routeMeta.isHomeRoute === true || routeMeta.book === 'home' || canonicalFirstPath === '/'
+      const base = isHome ? 'home' : canonicalFirstPath.replace(/^\//, '')
       let relative = secondRoutePath.substr(firstRoutePath.length)
 
       if (relative !== '/') {
