@@ -4731,6 +4731,9 @@ export async function onRequest (context) {
 
   const markdown = await markdownResponse.text()
   const headers = new Headers(markdownResponse.headers)
+  // ? Strip X-Robots-Tag inherited from the static /*.md _headers rule so
+  //   negotiated Markdown on canonical HTML URLs is never marked noindex
+  headers.delete('X-Robots-Tag')
   headers.set('Content-Type', 'text/markdown; charset=utf-8')
   const vary = headers.get('Vary')
   headers.set('Vary', vary ? vary + ', Accept' : 'Accept')

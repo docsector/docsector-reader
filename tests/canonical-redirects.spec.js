@@ -243,9 +243,14 @@ describe('generated functions/_middleware.js runtime execution', () => {
           const path = new URL(req.url).pathname
           fetchedPaths.push(path)
           if (Object.hasOwn(assets, path)) {
+            const assetHeaders = { 'Content-Type': 'text/markdown; charset=utf-8' }
+            // Simulate Cloudflare Pages _headers rule (`/*.md` -> `X-Robots-Tag: noindex`)
+            if (path.endsWith('.md')) {
+              assetHeaders['X-Robots-Tag'] = 'noindex'
+            }
             return new Response(assets[path], {
               status: 200,
-              headers: { 'Content-Type': 'text/markdown; charset=utf-8' }
+              headers: assetHeaders
             })
           }
           return new Response('Not Found', { status: 404 })
@@ -318,6 +323,7 @@ describe('generated functions/_middleware.js runtime execution', () => {
     const { onRequest } = await loadMiddleware()
 
     // Negotiated markdown on HTML URL must NOT carry X-Robots-Tag: noindex
+    // even when env.ASSETS.fetch attaches X-Robots-Tag: noindex from static _headers /*.md
     const neg = makeContext('https://docs.bootgly.com/pt/guide/queues/overview/', {
       headers: { Accept: 'text/markdown' },
       assets: { '/guide/queues/overview.pt-BR.md': '# Filas PT' }
@@ -327,6 +333,15 @@ describe('generated functions/_middleware.js runtime execution', () => {
     expect(await rNeg.text()).toBe('# Filas PT')
     expect(rNeg.headers.get('X-Robots-Tag')).toBeNull()
     expect(rNeg.headers.get('Vary')).toContain('Accept')
+
+    // LLM bot agentFallback on canonical HTML URL must also NOT leak X-Robots-Tag: noindex
+    const llmNeg = makeContext('https://docs.bootgly.com/guide/queues/overview/', {
+      headers: { 'User-Agent': 'OAI-SearchBot/1.0' },
+      assets: { '/guide/queues/overview.en-US.md': '# Queues EN' }
+    })
+    const rLlmNeg = await onRequest(llmNeg.context)
+    expect(rLlmNeg.status).toBe(200)
+    expect(rLlmNeg.headers.get('X-Robots-Tag')).toBeNull()
 
     // LLM bot on /home, .html twin, and shortcut page gets 301 (NOT 404)
     for (const path of ['/home', '/guide/queues/overview.html', '/manual/queues-shortcut/']) {
