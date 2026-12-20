@@ -175,6 +175,9 @@ body.body--dark
         border-left-color: #3d444d
         background-color: #161b22 !important
 
+        pre
+          background: rgba(0, 0, 0, 0.35)
+
       .d-page-blockquote
         &--note
           border-left-color: #58a6ff
@@ -303,6 +306,15 @@ body.body--dark
     display: inline
     line-height: 0.85em
 
+  // ? Keep raw <pre> blocks (e.g. fenced code inside blockquotes, callouts,
+  //   or lists outside DBlockSourceCode) horizontally scrollable inside their
+  //   container instead of expanding mobile viewport width.
+  pre
+    max-width: 100%
+    box-sizing: border-box
+    overflow-x: auto
+    -webkit-overflow-scrolling: touch
+
   kbd
     display: inline-flex
     align-items: center
@@ -385,6 +397,9 @@ body.body--dark
       border-left: 4px solid #d0d7de
       border-radius: 0 6px 6px 0
       background-color: #f6f8fa !important
+      max-width: 100%
+      min-width: 0
+      overflow-wrap: break-word
       p
         margin: 0.65em 0
         letter-spacing: normal
@@ -394,6 +409,18 @@ body.body--dark
 
       p:last-child
         margin-bottom: 0
+
+      pre
+        margin: 0.75em 0
+        padding: 0.75em 1em
+        border-radius: 4px
+        background: rgba(15, 23, 42, 0.06)
+        line-height: 1.46em
+
+        > code
+          display: block
+          width: max-content
+          min-width: 100%
 
     .d-page-blockquote
       &__heading

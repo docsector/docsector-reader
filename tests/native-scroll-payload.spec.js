@@ -52,6 +52,13 @@ describe('Phase 4 — native document scroll & SSR payload reduction', () => {
     expect(css).toMatch(/#submenu\{[^}]*position:sticky/)
   })
 
+  it('keeps raw <pre> and nested blockquote code blocks horizontally scrollable without expanding mobile viewport width', () => {
+    const appCss = compileString(read('../src/css/app.sass'), { syntax: 'indented', style: 'compressed' }).css
+    expect(appCss).toMatch(/\.content pre\{[^}]*max-width:100%[^}]*overflow-x:auto/)
+    expect(appCss).toMatch(/\.content\.overview blockquote[^{]*\{[^}]*max-width:100%[^}]*min-width:0/)
+    expect(appCss).toMatch(/\.content\.overview blockquote pre>code[^{]*\{[^}]*display:block[^}]*min-width:100%/)
+  })
+
   it('avoids repeating <q-icon name="link"> SVGs on every rendered source code line', () => {
     const { descriptor } = parse(read('../src/components/DBlockSourceCode.vue'))
     const lineAnchors = findAll(descriptor.template.ast, n => n.tag === 'a' && (n.props || []).some(p => p.name === 'class' && p.value?.content === 'line'))
