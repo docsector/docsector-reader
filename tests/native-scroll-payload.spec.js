@@ -69,9 +69,39 @@ describe('Phase 4 — native document scroll & SSR payload reduction', () => {
     expect(css).toContain('.source-code .code .lines a::before')
   })
 
-  it('uses custom <router-link> + lean <a :href="href" class="d-menu-item"> in DMenuItem with modifier-key pass-through and active click interception before navigate', () => {
+  it('uses custom <router-link> + lean <a :href="href" class="d-menu-item"> and native <hr> separators in DMenuItem with modifier-key pass-through, dark-mode CSS, and active click interception before navigate', () => {
     const { descriptor } = parse(read('../src/components/DMenuItem.vue'))
     expect(findAll(descriptor.template.ast, n => n.tag === 'q-item')).toEqual([])
+    expect(findAll(descriptor.template.ast, n => n.tag === 'q-separator')).toEqual([])
+
+    const topLevelElements = (descriptor.template.ast.children || []).filter(n => n.type === 1)
+    const hrIndices = topLevelElements.map((n, idx) => (n.tag === 'hr' ? idx : -1)).filter(idx => idx !== -1)
+    const linkIdx = topLevelElements.findIndex(n => n.tag === 'router-link')
+    expect(hrIndices).toHaveLength(2)
+    expect(hrIndices[0]).toBeLessThan(linkIdx)
+    expect(hrIndices[1]).toBeGreaterThan(linkIdx)
+
+    const [topHr, bottomHr] = hrIndices.map(idx => topLevelElements[idx])
+    const staticAttr = (node, name) => (node.props || []).find(p => p.type === 6 && p.name === name)?.value?.content
+    const dirExp = (node, name) => (node.props || []).find(p => p.type === 7 && p.name === name)?.exp?.content?.replace(/\s+/g, '')
+
+    expect(dirExp(topHr, 'if')).toBe('separators.lineTop')
+    expect(bindExp(topHr, 'class')).toBe('menuSeparatorClass(separators.lineTop)')
+    expect(dirExp(bottomHr, 'if')).toBe('separators.lineBottom')
+    expect(bindExp(bottomHr, 'class')).toBe('menuSeparatorClass(separators.lineBottom)')
+
+    for (const hr of [topHr, bottomHr]) {
+      const classes = (staticAttr(hr, 'class') || '').split(/\s+/)
+      expect(classes).toEqual(expect.arrayContaining(['q-separator', 'q-separator--horizontal', 'd-menu-separator']))
+      expect(staticAttr(hr, 'aria-orientation')).toBe('horizontal')
+    }
+
+    const menuItemCss = compileString(descriptor.styles[0].content, { syntax: 'indented', style: 'compressed' }).css
+    expect(menuItemCss).toMatch(/body\.body--dark\s+\.d-menu-separator\{[^}]*background:(?:rgba\(255,\s*255,\s*255,\s*0?\.28\)|hsla\(0,\s*0%,\s*100%,\s*0?\.28\))/)
+
+    // Keep header toolbar padding flush on sidebar-less homepages too
+    const layoutCss = compileString(parse(read('../src/layouts/DefaultLayout.vue')).descriptor.styles[0].content, { syntax: 'indented', style: 'compressed' }).css
+    expect(layoutCss).toMatch(/\.d-header\.d-header--no-sidebar\s+\.q-toolbar\{[^}]*padding:0/)
 
     const links = findAll(descriptor.template.ast, n => n.tag === 'router-link')
     expect(links).toHaveLength(1)

@@ -558,7 +558,8 @@ onMounted(() => {
 <style lang="sass">
 // Header
 .d-header
-  &.left-btn
+  &.left-btn,
+  &.d-header--no-sidebar
     .q-toolbar
       padding: 0
   // ? Viewport-dependent bits are pure CSS on purpose: media queries apply to

@@ -39,6 +39,7 @@ import * as DocumentHeaders from './document-headers.js'
 import * as HeaderConfig from './header/config.js'
 import { buildFeedbackServerConfig, renderFeedbackServer } from './feedback/build.js'
 import { normalizeFeedbackConfig } from './feedback/config.js'
+import { buildIconsInlineModule, buildIconsSprite, buildIconsVirtualModule } from './icons-sprite.js'
 import { buildAgentMarkdown, buildFaqJsonLd, injectFaqJsonLd } from './page-faq.js'
 import { normalizeSponsorsConfig } from './sponsors/config.js'
 import { createAiSearchIndexArtifacts } from './ai-assistant/indexing.js'
@@ -2621,14 +2622,16 @@ export async function resolveHomePageSources (projectRoot, config = {}, options 
 
 /**
  * Material icon subset — the ligature webfont weighed ~125 KB on every page
- * load to cover 2100+ glyphs. This plugin scans the engine source, the
- * consumer's page registry/markdown and docsector.config.js for icon names,
- * and exposes `virtual:docsector-icons`: a name → SVG map tree-shaken from
- * @quasar/extras/material-icons. boot/icons.js registers it as Quasar's
- * iconMapFn, so dynamic names (`icon: 'rocket_launch'` in configs and
- * markdown blocks) keep working — as inline SVGs instead of font ligatures.
- * Names the scan cannot see (fully computed at runtime) can be forced via
- * `icons: { include: ['name'] }` in docsector.config.js.
+ * load to cover 2100+ glyphs, while inlining every `<svg><path .../></svg>`
+ * repeated ~40–68 KB of path data inside every prerendered SSR HTML document.
+ * This plugin scans the engine source, the consumer's page registry/markdown
+ * and docsector.config.js for icon names, packs the tree-shaken subset into a
+ * single content-hashed external SVG sprite (`/assets/icons.<hash>.svg`), and
+ * exposes `virtual:docsector-icons`: a name → `svguse:` map consumed by
+ * `boot/icons.js`. Dynamic names (`icon: 'rocket_launch'` in configs and
+ * markdown blocks) keep working on first SSR paint with zero inline `<path>`
+ * bloat. Names the scan cannot see (fully computed at runtime) can be forced
+ * via `icons: { include: ['name'] }` in docsector.config.js.
  */
 const ICON_SCAN_EXTENSIONS = Object.freeze(['.vue', '.js', '.md'])
 const ICON_SCAN_SKIP_DIRS = Object.freeze(new Set(['node_modules', 'dist', 'tmp', '.git']))
@@ -2674,79 +2677,218 @@ function scanIconFiles (dir, tokens, seenFiles) {
   }
 }
 
+function loadMaterialIconDefs (projectRoot) {
+  const loaders = [
+    () => createRequire(resolve(projectRoot, 'package.json'))('@quasar/extras/material-icons'),
+    () => createRequire(import.meta.url)('@quasar/extras/material-icons')
+  ]
+
+  let lastError = null
+  for (const load of loaders) {
+    try {
+      const mod = load()
+      if (mod && typeof mod === 'object') {
+        return mod
+      }
+    } catch (error) {
+      lastError = error
+    }
+  }
+
+  if (lastError) {
+    console.warn(`[docsector] Could not load @quasar/extras material icons: ${lastError?.message || String(lastError)}`)
+  }
+  return {}
+}
+
+const SPRITE_REQUEST_RE = /(?:^|\/)icons\.[a-f0-9]{8}\.svg$/
+
+function normalizeSpriteBase (rawBase) {
+  const value = typeof rawBase === 'string' ? rawBase.trim() : ''
+  if (value === '' || value === '.' || value === './') {
+    return { base: '/', crossOrigin: false }
+  }
+  if (/^(?:https?:)?\/\//i.test(value)) {
+    return { base: value.endsWith('/') ? value : `${value}/`, crossOrigin: true }
+  }
+  const rooted = value.startsWith('/') ? value : `/${value.replace(/^(?:\.\/)+/, '')}`
+  return { base: rooted.endsWith('/') ? rooted : `${rooted}/`, crossOrigin: false }
+}
+
+function normalizeAssetsDir (rawDir) {
+  if (typeof rawDir !== 'string') return 'assets'
+  const cleaned = rawDir.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/^\/+|\/+$/g, '')
+  return cleaned === '.' ? '' : cleaned
+}
+
 function createIconsPlugin (projectRoot) {
   const virtualId = 'virtual:docsector-icons'
   const resolvedId = '\0' + virtualId
+  let spriteBase = '/'
+  let crossOriginBase = false
+  let assetsDir = 'assets'
+  let isBuild = false
+  let isSsr = false
+  let cachedSprite = null
+  let spritePromise = null
   let cachedModule = null
+  let generation = 0
+  let logged = false
+
+  const buildSprite = async () => {
+    if (cachedSprite) return cachedSprite
+    if (spritePromise) return spritePromise
+
+    const gen = generation
+    const currentAssetsDir = assetsDir
+    const currentIsBuild = isBuild
+    const currentCrossOrigin = crossOriginBase
+
+    const pending = (async () => {
+      const packageRoot = getPackageRoot(projectRoot)
+      const materialIcons = loadMaterialIconDefs(projectRoot)
+
+      // @ Scan engine source, consumer content and config for icon name tokens
+      const tokens = new Set()
+      const seenFiles = new Set()
+      scanIconFiles(resolve(packageRoot, 'src'), tokens, seenFiles)
+      scanIconFiles(resolve(projectRoot, 'src', 'pages'), tokens, seenFiles)
+
+      const configPath = resolve(projectRoot, 'docsector.config.js')
+      if (existsSync(configPath)) {
+        collectIconTokens(readFileSync(configPath, 'utf-8'), tokens)
+
+        try {
+          const configHref = pathToFileURL(configPath).href
+          const importUrl = currentIsBuild ? configHref : `${configHref}?t=${gen}`
+          const { default: config } = await import(importUrl)
+          for (const name of config.icons?.include || []) {
+            tokens.add(String(name))
+          }
+        } catch {
+          // config already validated elsewhere; scanning is best-effort
+        }
+      }
+
+      // ? Keep only tokens that resolve to real material icon SVG definitions
+      const iconDefs = {}
+      for (const name of [...tokens].sort()) {
+        const exportName = materialIconExportName(name)
+        const def = materialIcons[exportName]
+        if (typeof def === 'string' && def.length > 0) {
+          iconDefs[name] = def
+        }
+      }
+
+      const sprite = buildIconsSprite(iconDefs)
+      const prefix = currentAssetsDir ? `${currentAssetsDir}/` : ''
+      const fileName = sprite.hash ? `${prefix}icons.${sprite.hash}.svg` : ''
+      const result = { ...sprite, iconDefs, fileName }
+
+      if (gen === generation) {
+        cachedSprite = result
+      }
+
+      if (!logged) {
+        logged = true
+        const kb = (Buffer.byteLength(sprite.svg) / 1024).toFixed(1)
+        const target = currentCrossOrigin ? 'inline (cross-origin base)' : (fileName || 'empty')
+        console.log(`\x1b[36m[docsector]\x1b[0m Icon sprite: ${sprite.count} material icons (${kb} KB) → ${target}`)
+      }
+
+      return result
+    })().finally(() => {
+      if (spritePromise === pending) {
+        spritePromise = null
+      }
+    })
+
+    spritePromise = pending
+    return pending
+  }
 
   const buildModule = async () => {
     if (cachedModule) return cachedModule
 
-    const packageRoot = getPackageRoot(projectRoot)
+    const gen = generation
+    const currentBase = spriteBase
+    const currentCrossOrigin = crossOriginBase
+    const sprite = await buildSprite()
 
-    // ! Available SVG exports (resolved from the project's dependency tree)
-    const available = new Set()
-    try {
-      const projectRequire = createRequire(resolve(projectRoot, 'package.json'))
-      const extrasIndex = readFileSync(projectRequire.resolve('@quasar/extras/material-icons/index.js'), 'utf-8')
+    const mod = currentCrossOrigin
+      ? buildIconsInlineModule(sprite.iconDefs)
+      : buildIconsVirtualModule({
+          spriteUrl: sprite.fileName ? `${currentBase}${sprite.fileName}` : '',
+          viewBoxes: sprite.viewBoxes,
+          symbolIds: sprite.symbolIds
+        })
 
-      for (const match of extrasIndex.matchAll(/module\.exports\.(mat[A-Za-z0-9]+)\s*=/g)) {
-        available.add(match[1])
-      }
-    } catch (error) {
-      console.warn(`[docsector] Could not read @quasar/extras material icons: ${error?.message || String(error)}`)
+    if (gen === generation) {
+      cachedModule = mod
     }
-
-    // @ Scan engine source, consumer content and config for icon name tokens
-    const tokens = new Set()
-    const seenFiles = new Set()
-    scanIconFiles(resolve(packageRoot, 'src'), tokens, seenFiles)
-    scanIconFiles(resolve(projectRoot, 'src', 'pages'), tokens, seenFiles)
-
-    const configPath = resolve(projectRoot, 'docsector.config.js')
-    if (existsSync(configPath)) {
-      collectIconTokens(readFileSync(configPath, 'utf-8'), tokens)
-
-      try {
-        const { default: config } = await import(pathToFileURL(configPath).href)
-        for (const name of config.icons?.include || []) {
-          tokens.add(String(name))
-        }
-      } catch {
-        // config already validated elsewhere; scanning is best-effort
-      }
-    }
-
-    // ? Keep only tokens that are real material icon names
-    const entries = []
-    for (const name of [...tokens].sort()) {
-      const exportName = materialIconExportName(name)
-      if (available.has(exportName)) {
-        entries.push({ name, exportName })
-      }
-    }
-
-    const imports = [...new Set(entries.map(entry => entry.exportName))].join(', ')
-    const mapBody = entries
-      .map(entry => `  ${JSON.stringify(entry.name)}: ${entry.exportName}`)
-      .join(',\n')
-
-    cachedModule = entries.length === 0
-      ? 'export default {}'
-      : [
-          `import { ${imports} } from '@quasar/extras/material-icons'`,
-          'export default {',
-          mapBody,
-          '}'
-        ].join('\n')
-
-    console.log(`\x1b[36m[docsector]\x1b[0m Icon subset: ${entries.length} material icons bundled as SVG`)
-
-    return cachedModule
+    return mod
   }
 
   return {
     name: 'docsector-icons',
+    configResolved (resolvedConfig) {
+      const normalized = normalizeSpriteBase(resolvedConfig?.base)
+      const nextAssetsDir = normalizeAssetsDir(resolvedConfig?.build?.assetsDir)
+      spriteBase = normalized.base
+      crossOriginBase = normalized.crossOrigin
+      isBuild = resolvedConfig?.command === 'build'
+      isSsr = Boolean(resolvedConfig?.build?.ssr)
+
+      generation++
+      // ? Recompute sprite if assetsDir changed or dev server restarted (e.g., new page icons)
+      if (!isBuild || nextAssetsDir !== assetsDir) {
+        cachedSprite = null
+        spritePromise = null
+      }
+      assetsDir = nextAssetsDir
+      cachedModule = null
+    },
+    configureServer (server) {
+      server.middlewares.use(async (req, res, next) => {
+        if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
+          return next()
+        }
+
+        const pathname = String(req.url || '').split('?')[0]
+        if (!SPRITE_REQUEST_RE.test(pathname)) {
+          return next()
+        }
+
+        try {
+          if (crossOriginBase) {
+            return next()
+          }
+
+          const sprite = await buildSprite()
+          if (!sprite.svg || !sprite.fileName) {
+            return next()
+          }
+
+          const prefixedPath = `${spriteBase}${sprite.fileName}`
+          const rootPath = `/${sprite.fileName}`
+          if (pathname !== prefixedPath && pathname !== rootPath) {
+            return next()
+          }
+
+          res.statusCode = 200
+          res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8')
+          res.setHeader('Cache-Control', 'no-cache')
+          res.setHeader('X-Content-Type-Options', 'nosniff')
+          if (req.method === 'HEAD') {
+            res.end()
+          } else {
+            res.end(sprite.svg)
+          }
+        } catch (error) {
+          return next(error)
+        }
+      })
+    },
     resolveId (id) {
       if (id === virtualId) return resolvedId
     },
@@ -2754,6 +2896,18 @@ function createIconsPlugin (projectRoot) {
       if (id === resolvedId) {
         return buildModule()
       }
+    },
+    async generateBundle () {
+      if (!isBuild || isSsr || crossOriginBase) return
+
+      const sprite = await buildSprite()
+      if (!sprite.svg || !sprite.fileName) return
+
+      this.emitFile({
+        type: 'asset',
+        fileName: sprite.fileName,
+        source: sprite.svg
+      })
     }
   }
 }

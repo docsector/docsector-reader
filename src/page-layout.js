@@ -66,8 +66,11 @@ const normalizeContentWidth = (value, fallback) => {
   if (['full', 'fullwidth', 'full-width', 'wide', 'fluid'].includes(normalized)) {
     return 'fullwidth'
   }
+  if (['contained', 'default', 'normal'].includes(normalized)) {
+    return 'contained'
+  }
 
-  return 'contained'
+  return fallback
 }
 
 const toLayoutPatch = (source) => {
@@ -81,7 +84,7 @@ const toLayoutPatch = (source) => {
 
   const patch = {}
   const mode = firstDefined(source, ['mode', 'layout', 'preset', 'name', 'type'])
-  if (mode !== undefined) {
+  if (mode !== undefined && typeof mode === 'string') {
     patch.mode = normalizeLayoutMode(mode)
   }
 
@@ -91,11 +94,17 @@ const toLayoutPatch = (source) => {
   const footer = firstDefined(source, ['footer', 'nav', 'navigationFooter'])
   const contentWidth = firstDefined(source, ['contentWidth', 'width'])
 
-  if (sidebar !== undefined) patch.sidebar = normalizeBoolean(sidebar, true)
-  if (submenu !== undefined) patch.submenu = normalizeBoolean(submenu, true)
-  if (toc !== undefined) patch.toc = normalizeBoolean(toc, true)
-  if (footer !== undefined) patch.footer = normalizeBoolean(footer, true)
-  if (contentWidth !== undefined) patch.contentWidth = normalizeContentWidth(contentWidth, 'contained')
+  const normalizedSidebar = normalizeBoolean(sidebar, undefined)
+  const normalizedSubmenu = normalizeBoolean(submenu, undefined)
+  const normalizedToc = normalizeBoolean(toc, undefined)
+  const normalizedFooter = normalizeBoolean(footer, undefined)
+  const normalizedContentWidth = normalizeContentWidth(contentWidth, undefined)
+
+  if (normalizedSidebar !== undefined) patch.sidebar = normalizedSidebar
+  if (normalizedSubmenu !== undefined) patch.submenu = normalizedSubmenu
+  if (normalizedToc !== undefined) patch.toc = normalizedToc
+  if (normalizedFooter !== undefined) patch.footer = normalizedFooter
+  if (normalizedContentWidth !== undefined) patch.contentWidth = normalizedContentWidth
 
   return patch
 }
@@ -128,7 +137,32 @@ export function isHomeRoute (route = {}) {
 }
 
 export function resolveHomePageLayout (homePage = {}) {
-  const mode = normalizeLayoutMode(homePage?.layout)
+  const rawLayout = homePage?.layout
+
+  if (rawLayout && typeof rawLayout === 'object' && !Array.isArray(rawLayout)) {
+    const modeField = firstDefined(rawLayout, ['mode', 'layout', 'preset', 'name', 'type'])
+    const base = typeof modeField === 'string' && normalizeLayoutMode(modeField) === PAGE_LAYOUT_FULLWIDTH
+      ? HOME_PAGE_FULLWIDTH_LAYOUT
+      : PAGE_LAYOUT_PRESETS[PAGE_LAYOUT_DEFAULT]
+
+    const patch = toLayoutPatch(rawLayout)
+    if (!patch) {
+      return { ...base }
+    }
+
+    return {
+      ...base,
+      ...patch,
+      mode: patch.mode || base.mode,
+      contentWidth: normalizeContentWidth(patch.contentWidth, base.contentWidth)
+    }
+  }
+
+  if (typeof rawLayout !== 'string') {
+    return resolvePageLayout(PAGE_LAYOUT_DEFAULT)
+  }
+
+  const mode = normalizeLayoutMode(rawLayout)
 
   if (mode === PAGE_LAYOUT_FULLWIDTH) {
     return { ...HOME_PAGE_FULLWIDTH_LAYOUT }

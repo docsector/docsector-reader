@@ -136,12 +136,12 @@ const onMenuItemClick = (event, navigate, path, currentSubpage) => {
 </div>
 
 <!-- Menu Separator - line above the item -->
-<div v-if="separators.lineTop" role="none">
-  <q-separator
-    :class="menuSeparatorClass(separators.lineTop)"
-    role="separator"
-  />
-</div>
+<hr
+  v-if="separators.lineTop"
+  class="q-separator q-separator--horizontal d-menu-separator"
+  :class="menuSeparatorClass(separators.lineTop)"
+  aria-orientation="horizontal"
+>
 
 <router-link
   v-if="subitem?.path"
@@ -179,12 +179,12 @@ const onMenuItemClick = (event, navigate, path, currentSubpage) => {
 </router-link>
 
 <!-- Menu Separator - line below the item -->
-<div v-if="separators.lineBottom" role="none">
-  <q-separator
-    :class="menuSeparatorClass(separators.lineBottom)"
-    role="separator"
-  />
-</div>
+<hr
+  v-if="separators.lineBottom"
+  class="q-separator q-separator--horizontal d-menu-separator"
+  :class="menuSeparatorClass(separators.lineBottom)"
+  aria-orientation="horizontal"
+>
 </template>
 
 <style lang="sass">
@@ -240,6 +240,9 @@ const onMenuItemClick = (event, navigate, path, currentSubpage) => {
     color: black
 
 body.body--dark
+  .d-menu-separator
+    background: rgba(255, 255, 255, 0.28)
+
   .d-menu-item
     background-color: rgba(255, 255, 255, var(--d-menu-item-opacity, 0.03))
 

@@ -106,6 +106,7 @@
  * @param {boolean} [config.webMcp.tools.copyCurrentPage=true] - Enables tool copy_current_page
  * @param {Object} [config.homePage] - Home page content source settings
  * @param {'local'|'remote-readme'} [config.homePage.source='local'] - Source strategy for home page markdown
+ * @param {'default'|'fullwidth'|Object} [config.homePage.layout='default'] - Homepage layout preset or explicit chrome flags (e.g. `{ sidebar: false, toc: true }`)
  * @param {string|null} [config.homePage.remoteReadmeUrl=null] - Absolute URL of remote README markdown when source is remote-readme
  * @param {number} [config.homePage.timeoutMs=8000] - Timeout in milliseconds for remote README fetch during build
  * @param {boolean} [config.homePage.fallbackToLocal=true] - Fallback to local Homepage.{lang}.md when remote fetch fails

@@ -84,6 +84,76 @@ describe('page layout resolution', () => {
     expect(resolveHomePageLayout({ layout: 'wide' })).toEqual(resolvePageLayout(PAGE_LAYOUT_DEFAULT))
   })
 
+  it('lets homepage layout accept explicit chrome flags such as hiding only the left sidebar', () => {
+    expect(resolveHomePageLayout({ layout: { sidebar: false } })).toEqual({
+      mode: PAGE_LAYOUT_DEFAULT,
+      sidebar: false,
+      submenu: true,
+      toc: true,
+      footer: true,
+      contentWidth: 'contained'
+    })
+
+    expect(resolveHomePageLayout({ layout: { sidebar: false, contentWidth: 'fullwidth' } })).toEqual({
+      mode: PAGE_LAYOUT_DEFAULT,
+      sidebar: false,
+      submenu: true,
+      toc: true,
+      footer: true,
+      contentWidth: 'fullwidth'
+    })
+
+    expect(resolveHomePageLayout({ layout: { mode: PAGE_LAYOUT_FULLWIDTH, toc: true } })).toEqual({
+      mode: PAGE_LAYOUT_FULLWIDTH,
+      sidebar: false,
+      submenu: false,
+      toc: true,
+      footer: false,
+      contentWidth: 'fullwidth'
+    })
+
+    // Mode aliases and fullwidth footer opt-in
+    expect(resolveHomePageLayout({ layout: { preset: PAGE_LAYOUT_FULLWIDTH, footer: true } })).toEqual({
+      mode: PAGE_LAYOUT_FULLWIDTH,
+      sidebar: false,
+      submenu: false,
+      toc: false,
+      footer: true,
+      contentWidth: 'fullwidth'
+    })
+
+    // Null/invalid fields in fullwidth override preserve fullwidth defaults instead of inverting them
+    expect(resolveHomePageLayout({
+      layout: {
+        mode: PAGE_LAYOUT_FULLWIDTH,
+        sidebar: null,
+        footer: null,
+        toc: 'invalid',
+        contentWidth: null
+      }
+    })).toEqual(HOME_PAGE_FULLWIDTH_LAYOUT)
+
+    // Non-string/array/empty inputs fall back safely to default layout
+    for (const invalid of [{}, null, [], ['fullwidth'], 42]) {
+      expect(resolveHomePageLayout({ layout: invalid })).toEqual(resolvePageLayout(PAGE_LAYOUT_DEFAULT))
+    }
+
+    // Round-trip through resolveRoutePageLayout
+    expect(resolveRoutePageLayout({
+      meta: {
+        book: 'home',
+        layouts: resolveHomePageLayout({ layout: { sidebar: false } })
+      }
+    })).toEqual({
+      mode: PAGE_LAYOUT_DEFAULT,
+      sidebar: false,
+      submenu: true,
+      toc: true,
+      footer: true,
+      contentWidth: 'contained'
+    })
+  })
+
   it('lets route layouts opt the homepage into fullwidth', () => {
     expect(resolveRoutePageLayout({
       meta: {
