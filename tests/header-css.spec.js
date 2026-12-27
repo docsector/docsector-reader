@@ -58,9 +58,9 @@ describe('header links CSS', () => {
     // ? a class pair beats `body.body--light .q-item__label--header` and app.sass' flush left
     expect(css).toContain('.d-header-links__menu .q-item__label.d-header-links__group{display:flex;align-items:center;padding:14px 16px 6px;color:rgba(0,0,0,.6);font-size:.75rem;font-weight:500;line-height:1rem;letter-spacing:.08em;text-transform:uppercase}')
     expect(css).toContain('.d-header-links__menu .q-item__label.d-header-links__group .q-icon{margin-right:12px}')
-    expect(css).toContain('.body--dark .d-header-links__menu .q-item__label.d-header-links__group{color:hsla(0,0%,100%,.6)}')
+    expect(css).toContain('.body--dark .d-header-links__menu .q-item__label.d-header-links__group{color:rgba(255,255,255,.6)}')
     expect(css).toContain('.d-header-links__menu .d-header-links__section+.d-header-links__section,.d-header-links__menu .d-header-links__section+.d-header-link-item,.d-header-links__menu .d-header-link-item+.d-header-links__section{border-top:1px solid rgba(0,0,0,.12)}')
-    expect(css).toContain('.body--dark .d-header-links__menu .d-header-links__section+.d-header-links__section,.body--dark .d-header-links__menu .d-header-links__section+.d-header-link-item,.body--dark .d-header-links__menu .d-header-link-item+.d-header-links__section{border-top-color:hsla(0,0%,100%,.12)}')
+    expect(css).toContain('.body--dark .d-header-links__menu .d-header-links__section+.d-header-links__section,.body--dark .d-header-links__menu .d-header-links__section+.d-header-link-item,.body--dark .d-header-links__menu .d-header-link-item+.d-header-links__section{border-top-color:rgba(255,255,255,.12)}')
     expect(css).not.toMatch(/d-sr-only \.d-header-links__group/)
   })
 
