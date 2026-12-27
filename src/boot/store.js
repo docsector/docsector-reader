@@ -16,7 +16,7 @@ const store = createStore({
     settings
   },
 
-  strict: process.env.DEBUGGING
+  strict: import.meta.env.QUASAR_DEBUG
 })
 
 export default boot(({ app: vueApp }) => {

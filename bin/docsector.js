@@ -26,7 +26,7 @@ const packageRoot = resolve(__dirname, '..')
 const args = process.argv.slice(2)
 const command = args[0]
 
-const VERSION = '4.36.0'
+const VERSION = '5.0.0'
 const AUTHORING_SKILL_NAME = 'docsector-documentation-authoring'
 const AUTHORING_SKILL_DESCRIPTION = 'Author Docsector documentation with Markdown, custom blocks, MCP, and WebMCP.'
 const AUTHORING_SKILL_PUBLIC_PATH = `/.well-known/agent-skills/${AUTHORING_SKILL_NAME}/SKILL.md`
@@ -99,18 +99,17 @@ function getTemplatePackageJson (name) {
     dependencies: {
       '@docsector/docsector-reader': `^${VERSION}`,
       '@quasar/extras': '^1.16.12',
-      'quasar': '^2.16.6',
-      'vue': '^3.5.13',
-      'vue-i18n': '^9.0.0',
-      'vue-router': '^4.0.0',
+      'quasar': '^2.32.2',
+      'vue': '^3.5.34',
+      'vue-i18n': '^11.7.1',
+      'vue-router': '^5.7.7',
       'vuex': '^4.0.1'
     }
   }, null, 2)
 }
 
 const TEMPLATE_QUASAR_CONFIG = `\
-import { configure } from 'quasar/wrappers'
-import { createQuasarConfig } from '@docsector/docsector-reader/quasar-factory'
+import { configure, createQuasarConfig } from '@docsector/docsector-reader/quasar-factory'
 
 export default configure(() => {
   return createQuasarConfig({
@@ -1167,23 +1166,10 @@ async function resolveSsrBuildMode (cliArgs) {
   }
 }
 
-/**
- * Quasar's SSR mode requires a src-ssr/ dir in the project — scaffold the
- * reader's minimal webserver surface there when the consumer has none.
- */
-function ensureSsrScaffold (projectRoot) {
-  const targetDir = resolve(projectRoot, 'src-ssr')
-  if (existsSync(targetDir)) {
-    return
-  }
-
-  cpSync(resolve(packageRoot, 'src-ssr'), targetDir, { recursive: true })
-  console.log('\x1b[36m[docsector]\x1b[0m Scaffolded src-ssr/ (Quasar SSR webserver surface — build-only, never deployed)')
-}
-
 async function buildWithSsr (cliArgs) {
   const projectRoot = process.cwd()
-  ensureSsrScaffold(projectRoot)
+  const { ensureSsrScaffold } = await import('./ssr-scaffold.mjs')
+  ensureSsrScaffold({ projectRoot, packageRoot })
 
   const quasarArgs = cliArgs.filter((arg) => arg !== '--ssr' && arg !== '--spa')
   const code = await runAsync('build', ['-m', 'ssr', ...quasarArgs], { DOCSECTOR_SSR: '1' })

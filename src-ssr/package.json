@@ -1,0 +1,8 @@
+{
+  "name": "docsector-ssr",
+  "description": "Build-time renderer of Docsector Reader: no webserver, no dependencies",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {}
+}

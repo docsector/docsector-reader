@@ -4,7 +4,7 @@ Docsector Reader é um **motor de renderização de documentação** construído
 
 ## Requisitos
 
-- **Node.js** 18+ (LTS recomendado)
+- **Node.js** 22.22+ ou 24
 - **npm** 9+ ou **yarn** 1.22+
 - Um emulador de terminal
 

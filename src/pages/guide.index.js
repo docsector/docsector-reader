@@ -204,5 +204,34 @@ export default {
         'pt-BR': 'plugins extensões complementos customizar'
       }
     }
+  },
+
+  '/upgrading-to-v5': {
+    config: {
+      icon: 'upgrade',
+      status: 'done',
+      version: 'v5.0.0',
+      meta: {
+        description: {
+          'en-US': 'Upgrade a documentation site from Docsector Reader v4 to v5: Node.js, package versions and the changes in your own code',
+          'pt-BR': 'Atualize um site de documentação do Docsector Reader v4 para a v5: Node.js, versões dos pacotes e as mudanças no seu código'
+        }
+      },
+      book: 'guide',
+      menu: {},
+      subpages: {
+        showcase: false
+      }
+    },
+    data: {
+      'en-US': { title: 'Upgrading to v5' },
+      'pt-BR': { title: 'Atualizando para a v5' }
+    },
+    metadata: {
+      tags: {
+        'en-US': 'upgrade migration v4 v5 breaking changes node quasar vue-i18n vue-router',
+        'pt-BR': 'atualizar migração v4 v5 mudanças node quasar vue-i18n vue-router'
+      }
+    }
   }
 }

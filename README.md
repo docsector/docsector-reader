@@ -796,6 +796,8 @@ Check `checks.discovery.agentSkills.status` equals `"pass"`.
 
 ### 📦 Install
 
+Requires **Node.js 22.22+ or 24**. Coming from v4? Follow *Upgrading to v5* in `src/pages/guide/upgrading-to-v5.overview.en-US.md`.
+
 ```bash
 npm install @docsector/docsector-reader
 ```
@@ -1446,9 +1448,10 @@ docsector help                 # Show help
 |---|---|
 | **Vue 3** | Composition API + `<script setup>` |
 | **Quasar v2** | UI framework |
-| **@quasar/app-vite** | Vite-based Quasar build |
+| **@quasar/app-vite 3** | Vite-based Quasar build |
 | **Vuex 4** | State management |
-| **vue-i18n 9** | Internationalization |
+| **vue-i18n 11** | Internationalization |
+| **vue-router 5** | Routing |
 | **markdown-it** | Markdown parsing |
 | **Prism.js** | Syntax highlighting |
 | **HJSON** | Human-friendly JSON for locale files |

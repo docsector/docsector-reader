@@ -19,7 +19,9 @@ export default boot(({ app }) => {
       }
     }
 
-    if (process.env.DEV) {
+    // ? Only a plain name can be missing from the sprite: SVG paths and prefixed
+    //   icons (`img:`, `svguse:`, …) are drawn by Quasar itself
+    if (import.meta.env.QUASAR_DEV && /^\w+$/.test(iconName)) {
       console.warn(`[docsector] Unknown icon name: "${iconName}" — add it to docsector.config.js icons.include`)
     }
   }

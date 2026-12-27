@@ -510,7 +510,7 @@ describe('SSR htmlAttr, boot/router runtime & meta wiring', () => {
     expect(useMetaCode).toContain("property:'og:locale'")
     expect(useMetaCode).toContain("property:'og:locale:alternate'")
     expect(useMetaCode).toContain("isHome?'website':'article'")
-    expect(useMetaCode).toContain('returnprocess.env.SERVER?sanitizeSsrMeta(result):result')
+    expect(useMetaCode).toContain('returnimport.meta.env.QUASAR_SERVER?sanitizeSsrMeta(result):result')
 
     const section = parseScriptAst('../src/components/DPageSection.vue')
     const parseCalls = []
@@ -572,6 +572,8 @@ describe('SSR htmlAttr, boot/router runtime & meta wiring', () => {
         ssrContext
       })
       expect(installed[0].global.locale.value).toBe('pt-BR')
+      // ? Messages carry page Markdown, HTML included
+      expect(installed[0].global.warnHtmlMessage).toBe(false)
       expect(ssrContext._meta.htmlAttrs).toBe('data-lang="custom" data-info="use lang=en" lang="pt-BR" dir="ltr"')
       expect(bindSpy).toHaveBeenCalledWith(installed[0].global, fakeRouter, { defaultLocale: 'en-US' })
 
@@ -580,8 +582,7 @@ describe('SSR htmlAttr, boot/router runtime & meta wiring', () => {
       onRenderedCallbacks.forEach(fn => fn())
       expect(ssrContext._meta.htmlAttrs).toBe('data-lang="custom" data-info="use lang=en" lang="en-US" dir="ltr"')
 
-      const prevServer = process.env.SERVER
-      process.env.SERVER = '1'
+      vi.stubEnv('QUASAR_SERVER', '1')
       try {
         const { default: createAppRouter } = await import('../src/router/index.js')
         const router = createAppRouter({})
@@ -593,8 +594,7 @@ describe('SSR htmlAttr, boot/router runtime & meta wiring', () => {
         )
         expect(syncSpy).toHaveBeenCalledWith('pt-BR', router)
       } finally {
-        if (prevServer === undefined) delete process.env.SERVER
-        else process.env.SERVER = prevServer
+        vi.unstubAllEnvs()
       }
     } finally {
       vi.resetModules()

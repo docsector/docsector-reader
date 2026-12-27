@@ -33,6 +33,22 @@ describe('docsector CLI', () => {
     }
   })
 
+  it('scaffolds the versions the engine asks for and a config that needs no other import', () => {
+    const projectDir = mkdtempSync(join(tmpdir(), 'docsector-init-versions-'))
+    const engine = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf-8'))
+
+    try {
+      runCli(projectDir, ['init', 'Docs'])
+
+      const { dependencies } = JSON.parse(readFileSync(join(projectDir, 'Docs', 'package.json'), 'utf-8'))
+      expect(dependencies).toEqual({ '@docsector/docsector-reader': `^${engine.version}`, ...engine.peerDependencies })
+      expect(readFileSync(join(projectDir, 'Docs', 'quasar.config.js'), 'utf-8').match(/from '([^']+)'/g))
+        .toEqual(["from '@docsector/docsector-reader/quasar-factory'"])
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true })
+    }
+  })
+
   it('scaffolds the sponsors and ad UI strings', () => {
     const projectDir = mkdtempSync(join(tmpdir(), 'docsector-init-sponsorship-'))
     const projectName = 'DocsSponsorship'

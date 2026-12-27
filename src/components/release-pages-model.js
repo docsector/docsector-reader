@@ -136,6 +136,22 @@ const collectPageVersions = (metas) => {
   return found.sort((a, b) => compareFull(b, a))
 }
 
+/**
+ * The version still in development, for docs with no released SemVer: the
+ * current docs id, or the lowest unreleased entry when that id is a name
+ * (`latest`) instead of a SemVer.
+ */
+const resolveDevelopment = (versions) => {
+  const current = parseVersion(currentDocsVersion(versions))
+  if (current !== null) return current
+
+  return (Array.isArray(versions) ? versions : [])
+    .filter(entry => entry?.released === false)
+    .map(entry => parseVersion(entry.id))
+    .filter(parsed => parsed !== null)
+    .sort(compareFull)[0] ?? null
+}
+
 const isCandidateUpcoming = (parsed, released, currentDocs) => {
   if (released !== null) {
     return isUpcomingVersion(formatVersion(parsed), released)
@@ -145,7 +161,7 @@ const isCandidateUpcoming = (parsed, released, currentDocs) => {
   //   `released: false` current docs entry like `v1.6.0-dev`), compare at
   //   (major, minor, patch) granularity so prereleases of that unreleased
   //   version (`-alpha`/`-beta`) stay upcoming while older versions stay released.
-  //   With no SemVer to compare against (`latest`, `v1.x`, no versions at all)
+  //   With no SemVer to compare against (only `latest`, `v1.x`, no versions at all)
   //   nothing tells a version is still to come, so it counts as released.
   return currentDocs !== null && (
     compareMinor(parsed, currentDocs) > 0 ||
@@ -162,7 +178,7 @@ const isCandidateUpcoming = (parsed, released, currentDocs) => {
  */
 export const resolveTargetRelease = ({ version = '', pageEntries = [], versions = [] } = {}) => {
   const released = latestReleased(versions)
-  const currentDocs = parseVersion(currentDocsVersion(versions))
+  const currentDocs = resolveDevelopment(versions)
   const explicit = typeof version === 'string' ? version.trim() : ''
 
   if (explicit !== '') {
@@ -282,7 +298,7 @@ export const buildReleasePagesModel = ({
   }
 
   const targetParsed = parseVersion(target.version)
-  const currentDocs = parseVersion(currentDocsVersion(versions))
+  const currentDocs = resolveDevelopment(versions)
   const matching = {
     upcomingMode: target.isUpcoming,
     isPending: (parsed) => isCandidateUpcoming(parsed, target.released, currentDocs)

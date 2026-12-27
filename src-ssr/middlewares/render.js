@@ -1,4 +1,4 @@
-import { defineSsrMiddleware } from '#q-app/wrappers'
+import { defineSsrMiddleware } from '#q-app'
 
 // The catch-all middleware: hands every request over to Vue Router + Vue SSR.
 // In Docsector this only serves the local preview — production is static HTML

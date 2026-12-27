@@ -181,7 +181,7 @@ const homePath = computed(() => localizePath('/', locale.value, localeRouting))
 // ! Header links, resolved once from the static config and the static routes
 //   (like the sidebar top links), so the server markup and the hydrated
 //   header agree: a page of the site opens in place, anything else in a new tab
-const onHeaderLinkWarning = process.env.DEV ? message => console.warn(`[docsector] header.links: ${message}`) : undefined
+const onHeaderLinkWarning = import.meta.env.QUASAR_DEV ? message => console.warn(`[docsector] header.links: ${message}`) : undefined
 const headerEntries = Object.freeze(HeaderConfig.normalize(docsectorConfig).links.map(link => ({
   ...link,
   attrs: link.href === null ? null : MenuLink.resolve(link.href, router, { onWarning: onHeaderLinkWarning }),
@@ -465,7 +465,7 @@ useMeta(() => {
     meta
   }
 
-  return process.env.SERVER ? sanitizeSsrMeta(result) : result
+  return import.meta.env.QUASAR_SERVER ? sanitizeSsrMeta(result) : result
 })
 
 function toogleMenu () {

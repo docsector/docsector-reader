@@ -29,7 +29,7 @@ Visite a URL local impressa pela CLI e confirme que a homepage foi carregada.
 <d-block-stepper>
   <d-block-step title="Confira os pré-requisitos">
 
-- Node.js 20 ou superior
+- Node.js 22.22 ou superior
 - npm 9 ou superior
 - Acesso ao repositório do projeto
 

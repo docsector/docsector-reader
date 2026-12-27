@@ -16,7 +16,7 @@ import {
   defineSsrClose,
   defineSsrServeStaticContent,
   defineSsrRenderPreloadTag
-} from '#q-app/wrappers'
+} from '#q-app'
 
 export const create = defineSsrCreate(() => {
   // ? A micro connect-style app: routes registered by middlewares/render.js

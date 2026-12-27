@@ -29,7 +29,7 @@ Visit the local URL printed by the CLI and confirm the homepage loads.
 <d-block-stepper>
   <d-block-step title="Check the prerequisites">
 
-- Node.js 20 or newer
+- Node.js 22.22 or newer
 - npm 9 or newer
 - Access to the project repository
 

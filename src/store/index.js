@@ -17,7 +17,7 @@ export default store(function (/* { ssrContext } */) {
       settings
     },
 
-    strict: process.env.DEBUGGING
+    strict: import.meta.env.QUASAR_DEBUG
   })
 
   return Store

@@ -46,6 +46,7 @@ import { createAiSearchIndexArtifacts } from './ai-assistant/indexing.js'
 import { applyFrontmatterOverlayToRoutes, compileFrontmatterPatch, fingerprintFrontmatter, parseFrontmatter, resolveSubpageMeta, stripFrontmatter } from './frontmatter.js'
 import { MARKDOWN_AGENT_USER_AGENT_SOURCE, matchesMarkdownAgentUserAgent } from './markdown-agent.js'
 import { buildHreflangAlternates, extractLocaleFromMarkdownFilename, localizePath, normalizeLocaleRouting } from './i18n/routing.js'
+import { isValidGitHubRepo } from './page-history/client.js'
 import { collectPageHistory, isPageHistoryEnabled, splitPageHistoryByLocale } from './page-history/collect.js'
 import { escapeHtml, resolvePageSeoDescription, resolvePageSeoTitle } from './page-seo.js'
 import { appendSitemapsToRobots, createSitemap } from './sitemap.js'
@@ -94,6 +95,56 @@ function getPackageRoot (projectRoot) {
 }
 
 /**
+ * Find the `owner/name` of the docs repository in the source of
+ * `docsector.config.js`: `github.repo`, or the one `editBaseUrl` names when
+ * `repo` is missing or is not an `owner/name` (a full URL, for example).
+ */
+export function findGitHubRepo (source) {
+  const repo = source.match(/\brepo\s*:\s*['"]([^'"]+)['"]/)?.[1]
+  if (isValidGitHubRepo(repo)) return repo
+
+  const edited = source.match(/\beditBaseUrl\s*:\s*['"]https:\/\/github\.com\/([^/]+\/[^/]+)\//)?.[1]
+  return isValidGitHubRepo(edited) ? edited : null
+}
+
+/**
+ * Build the import aliases of a site: engine internals from the package,
+ * content from the project. Standalone, both are the same folder.
+ *
+ * Quasar injects only `@` (the project's `src/`), where v2 of its build tool
+ * also injected most of the names below. It writes its own imports with `@`, so the
+ * engine's boot files need `@/boot`. Order matters: Vite takes
+ * the first alias that matches, and Quasar appends `@` after these.
+ */
+export function resolveAliases ({ projectRoot, packageRoot, boot = [] }) {
+  const engine = (folder) => resolve(packageRoot, 'src', folder)
+  const project = (folder) => resolve(projectRoot, 'src', folder)
+  const alias = {}
+
+  // @@ The project's own boot files, before the engine's folder
+  for (const name of boot) {
+    if (typeof name !== 'string') continue
+    alias[`@/boot/${name}`] = project(`boot/${name}`)
+    alias[`boot/${name}`] = project(`boot/${name}`)
+  }
+
+  return {
+    ...alias,
+    '@/boot': engine('boot'),
+    app: projectRoot,
+    assets: project('assets'),
+    boot: engine('boot'),
+    components: engine('components'),
+    composables: engine('composables'),
+    css: engine('css'),
+    layouts: engine('layouts'),
+    stores: engine('store'),
+    pages: project('pages'),
+    src: resolve(projectRoot, 'src')
+  }
+}
+
+/**
  * Normalize paths for cross-platform file matching.
  */
 function normalizePathForMatch (path) {
@@ -118,16 +169,16 @@ const DOCSECTOR_CONSUMER_OPTIMIZE_DEPS_EXCLUDE = Object.freeze([
   '@docsector/docsector-reader/src/router/routes',
   '@docsector/docsector-reader/src/router/routes.js',
   'node_modules/@docsector/docsector-reader/src/App.vue',
-  // ! `.quasar/dev-spa/app.js` imports the router as `app/node_modules/…` (the
-  //   `sourceFiles.router` path under Quasar's `app` alias) — the specifier Vite's
+  // ! `.quasar/dev-spa/app.js` imports the router as `@/../node_modules/…` (the
+  //   `sourceFiles.router` path under Quasar's `@` alias) — the specifier Vite's
   //   optimizer keys the dependency by. Pre-bundled, the router carries a private
   //   copy of `i18n/sources.js`, so the lazy page sources registered on the live
   //   instance are never loaded and every page renders empty in `dev`.
-  'app/node_modules/@docsector/docsector-reader/src/App.vue',
-  'app/node_modules/@docsector/docsector-reader/src/router/index',
-  'app/node_modules/@docsector/docsector-reader/src/router/index.js',
-  'app/node_modules/@docsector/docsector-reader/src/router/routes',
-  'app/node_modules/@docsector/docsector-reader/src/router/routes.js',
+  '@/../node_modules/@docsector/docsector-reader/src/App.vue',
+  '@/../node_modules/@docsector/docsector-reader/src/router/index',
+  '@/../node_modules/@docsector/docsector-reader/src/router/index.js',
+  '@/../node_modules/@docsector/docsector-reader/src/router/routes',
+  '@/../node_modules/@docsector/docsector-reader/src/router/routes.js',
   'node_modules/@docsector/docsector-reader/src/router/index',
   'node_modules/@docsector/docsector-reader/src/router/index.js',
   'node_modules/@docsector/docsector-reader/src/router/routes',
@@ -1559,6 +1610,38 @@ function createBooksPlugin (projectRoot) {
   const virtualId = 'virtual:docsector-books'
   const resolvedId = '\0' + virtualId
 
+  // ! Fingerprint of each page's frontmatter at the last (re)start
+  let frontmatterBlocks = new Map()
+
+  const readFrontmatterBlock = (path) => {
+    try {
+      const source = readFileSync(path, 'utf-8')
+      if (!/^\uFEFF?---/.test(source)) return null
+      return fingerprintFrontmatter(parseFrontmatter(source).data)
+    } catch {
+      return null
+    }
+  }
+
+  // : Why the change needs a restart, or null when hot update is enough
+  const explainRestart = (changedPath) => {
+    const normalizedPath = resolve(changedPath)
+
+    if (isPagesRegistryFile(projectRoot, normalizedPath)) return 'pages registry changed'
+
+    // ? track EXACTLY what the collector collects — an asymmetric filter
+    //   here would make some file restart the server on every save
+    const pagesDir = resolve(projectRoot, 'src', 'pages')
+    if (!normalizedPath.startsWith(pagesDir + '/') && !normalizedPath.startsWith(pagesDir + '\\')) return null
+    const fileName = normalizedPath.split(/[\\/]/).pop() || ''
+    if (!FRONTMATTER_FILE_PATTERN.test(fileName)) return null
+    if (/^Homepage\./.test(fileName)) return null
+
+    const previous = frontmatterBlocks.get(normalizedPath) ?? null
+    const next = existsSync(normalizedPath) ? readFrontmatterBlock(normalizedPath) : null
+    return previous === next ? null : 'page frontmatter changed'
+  }
+
   return {
     name: 'docsector-books',
     resolveId (id) {
@@ -1581,7 +1664,7 @@ function createBooksPlugin (projectRoot) {
     configureServer (server) {
       const restartForRegistryChange = (changedPath, reason) => {
         server.config.logger.info(
-          `\\x1b[36m[docsector]\\x1b[0m ${reason} (${changedPath}) — clearing dep cache and restarting...`,
+          `\x1b[36m[docsector]\x1b[0m ${reason} (${changedPath}) — clearing dep cache and restarting...`,
           { timestamp: true }
         )
 
@@ -1603,51 +1686,28 @@ function createBooksPlugin (projectRoot) {
       //   compare only what the registry reads from each block, so body edits
       //   (the 99% case) and content keys (`faq`) keep instant HMR and never
       //   touch the registry
-      const frontmatterBlocks = new Map(
+      frontmatterBlocks = new Map(
         Object.entries(collectFrontmatterOverlay(projectRoot).fingerprintsByFile)
       )
-      const pagesDir = resolve(projectRoot, 'src', 'pages')
-
-      const readFrontmatterBlock = (path) => {
-        try {
-          const source = readFileSync(path, 'utf-8')
-          if (!/^\uFEFF?---/.test(source)) return null
-          return fingerprintFrontmatter(parseFrontmatter(source).data)
-        } catch {
-          return null
-        }
-      }
 
       const onPageChange = (changedPath) => {
-        const normalizedPath = resolve(changedPath)
-
-        if (isPagesRegistryFile(projectRoot, normalizedPath)) {
-          restartForRegistryChange(changedPath, 'pages registry changed')
-          return
-        }
-
-        // ? track EXACTLY what the collector collects — an asymmetric filter
-        //   here would make some file restart the server on every save
-        if (!normalizedPath.startsWith(pagesDir + '/') && !normalizedPath.startsWith(pagesDir + '\\')) return
-        const fileName = normalizedPath.split(/[\\/]/).pop() || ''
-        if (!FRONTMATTER_FILE_PATTERN.test(fileName)) return
-        if (/^Homepage\./.test(fileName)) return
-
-        const previous = frontmatterBlocks.get(normalizedPath) ?? null
-        const next = existsSync(normalizedPath) ? readFrontmatterBlock(normalizedPath) : null
-        if (previous === next) return
-
-        if (next === null) {
-          frontmatterBlocks.delete(normalizedPath)
-        } else {
-          frontmatterBlocks.set(normalizedPath, next)
-        }
-        restartForRegistryChange(changedPath, 'page frontmatter changed')
+        const reason = explainRestart(changedPath)
+        if (reason) restartForRegistryChange(changedPath, reason)
       }
 
       server.watcher.on('add', onPageChange)
       server.watcher.on('change', onPageChange)
       server.watcher.on('unlink', onPageChange)
+    },
+    hotUpdate: {
+      // ! Last word: Vite's glob imports add modules when a file is created or deleted
+      order: 'post',
+      handler ({ file }) {
+        // ? The restart reloads the page once the new server answers. A hot
+        //   update would reload it now, while no server is listening, and leave
+        //   the browser on its connection error page.
+        if (explainRestart(file)) return []
+      }
     }
   }
 }
@@ -2382,12 +2442,7 @@ export async function collectGitDates (projectRoot, { forceRefresh = false } = {
         const configPath = resolve(projectRoot, 'docsector.config.js')
         if (!existsSync(configPath)) return null
 
-        const src = readFileSync(configPath, 'utf-8')
-        const repoMatch = src.match(/repo\s*:\s*['"]([^'"]+)['"]/)
-        if (repoMatch) return repoMatch[1]
-
-        const urlMatch = src.match(/editBaseUrl\s*:\s*['"]https:\/\/github\.com\/([^/]+\/[^/]+)\//)
-        if (urlMatch) return urlMatch[1]
+        return findGitHubRepo(readFileSync(configPath, 'utf-8'))
       } catch { /* ignore */ }
       return null
     }
@@ -5432,18 +5487,46 @@ function createVersionFilePlugin (projectRoot, buildId) {
 }
 
 /**
+ * Keep a read of `process.env` from taking the site down in dev. Browser code
+ * includes `docsector.config.js` and the page registries, and the browser has
+ * no `process`: Vite replaces `process.env` with an empty object in builds
+ * only, so this does the same in dev, however the code reads it.
+ */
+function createProcessEnvPlugin (projectRoot) {
+  return {
+    name: 'docsector-process-env',
+    config (viteConf, { command, isSsrBuild }) {
+      if (isSsrBuild) return
+
+      // ? A site that defines the values itself knows what it is doing
+      const define = viteConf.define || {}
+      const isDefined = Object.keys(define).some(key => /^process\.env\b/.test(key))
+      const configPath = resolve(projectRoot, 'docsector.config.js')
+      if (!isDefined && existsSync(configPath) && /\bprocess\??\.env\b/.test(readFileSync(configPath, 'utf-8'))) {
+        console.warn('\x1b[33m[docsector]\x1b[0m docsector.config.js mentions process.env, which is empty in the browser. If the site shows a value from it, write the value in the file.')
+      }
+
+      if (command === 'serve' && define['process.env'] === undefined) {
+        return { define: { 'process.env': {} } }
+      }
+    }
+  }
+}
+
+/**
  * Create a complete Quasar configuration for a docsector-reader consumer project.
  *
- * In **standalone** mode (docsector-reader running itself), all paths resolve
- * naturally via Quasar defaults — no alias overrides needed.
+ * In **standalone** mode (docsector-reader running itself), every alias points
+ * to this project.
  *
- * In **consumer** mode (installed as a dependency), Vite aliases redirect
+ * In **consumer** mode (installed as a dependency), the aliases redirect
  * engine internals (components, layouts, composables, boot) to the package
- * while content paths (pages, src/i18n) stay in the consumer project.
+ * while content paths (pages, src/i18n) stay in the consumer project
+ * (see `resolveAliases()`).
  *
  * Boot file resolution trick:
  *   - boot/store, boot/QZoom → package (relative imports: ../store/, ../components/)
- *   - boot/i18n → package file, BUT it imports 'src/i18n' which Quasar aliases to consumer's src/
+ *   - boot/i18n → package file, BUT it imports 'src/i18n', aliased to consumer's src/
  *
  * @param {Object} options - Configuration options
  * @param {string} options.projectRoot - Absolute path to the consumer project root
@@ -5488,8 +5571,8 @@ export function createQuasarConfig (options = {}) {
   return {
     // Boot files — Quasar resolves these via 'boot/<name>' imports.
     // Since the 'boot' alias points to packageRoot/src/boot/ in consumer mode,
-    // consumer-specific boot files are resolved via per-file Vite aliases
-    // added in extendViteConf below.
+    // consumer-specific boot files are resolved via per-file aliases
+    // (see resolveAliases()).
     boot: [
       'hydration',
       'icons',
@@ -5514,12 +5597,15 @@ export function createQuasarConfig (options = {}) {
     build: {
       target: {
         browser: ['es2022', 'firefox115', 'chrome115', 'safari14'],
-        node: 'node20'
+        node: 'node22'
       },
+
+      alias: resolveAliases({ projectRoot, packageRoot, boot: extraBoot }),
 
       vueRouterMode: 'history',
 
       vitePlugins: [
+        createProcessEnvPlugin(projectRoot),
         createBooksPlugin(projectRoot),
         createCodeExamplesPlugin(),
         createTerminalsPlugin(),
@@ -5598,10 +5684,16 @@ export function createQuasarConfig (options = {}) {
             .digest('hex')
             .slice(0, 8)
 
-          viteConf.optimizeDeps.esbuildOptions = viteConf.optimizeDeps.esbuildOptions || {}
-          viteConf.optimizeDeps.esbuildOptions.define = {
-            ...(viteConf.optimizeDeps.esbuildOptions.define || {}),
-            __DOCSECTOR_PAGES_HASH__: JSON.stringify(pagesHash)
+          const rolldownOptions = viteConf.optimizeDeps.rolldownOptions || {}
+          viteConf.optimizeDeps.rolldownOptions = {
+            ...rolldownOptions,
+            transform: {
+              ...rolldownOptions.transform,
+              define: {
+                ...rolldownOptions.transform?.define,
+                __DOCSECTOR_PAGES_HASH__: JSON.stringify(pagesHash)
+              }
+            }
           }
         }
 
@@ -5645,7 +5737,8 @@ export function createQuasarConfig (options = {}) {
         // or embed stale consumer registry content in the optimizer cache.
         viteConf.optimizeDeps.exclude = [
           ...(viteConf.optimizeDeps.exclude || []),
-          'boot/i18n', 'boot/icons', 'boot/store', 'boot/QZoom',
+          'boot/i18n', 'boot/icons', 'boot/store', 'boot/QZoom', 'boot/hydration',
+          '@/boot/i18n', '@/boot/icons', '@/boot/store', '@/boot/QZoom', '@/boot/hydration',
           ...(!isStandalone ? DOCSECTOR_CONSUMER_OPTIMIZE_DEPS_EXCLUDE : [])
         ]
 
@@ -5657,28 +5750,6 @@ export function createQuasarConfig (options = {}) {
           viteConf.server.fs.allow = viteConf.server.fs.allow || []
           viteConf.server.fs.allow.push(packageRoot, projectRoot)
           viteConf.server.fs.strict = false
-
-          // Consumer boot files — per-file aliases must come BEFORE the general
-          // 'boot' alias in the object, otherwise Vite matches 'boot' first.
-          // We delete the pre-existing 'boot' alias (set by Quasar), add specific
-          // entries, then re-add the general 'boot' alias after them.
-          delete viteConf.resolve.alias.boot
-          for (const bootName of extraBoot) {
-            if (typeof bootName === 'string') {
-              viteConf.resolve.alias[`boot/${bootName}`] = resolve(projectRoot, 'src/boot', bootName)
-            }
-          }
-
-          // Engine internals from the package (components, layouts, composables, boot, css):
-          viteConf.resolve.alias.components = resolve(packageRoot, 'src/components')
-          viteConf.resolve.alias.layouts = resolve(packageRoot, 'src/layouts')
-          viteConf.resolve.alias.composables = resolve(packageRoot, 'src/composables')
-          viteConf.resolve.alias.boot = resolve(packageRoot, 'src/boot')
-          viteConf.resolve.alias.css = resolve(packageRoot, 'src/css')
-          viteConf.resolve.alias.stores = resolve(packageRoot, 'src/store')
-
-          // Content from the consumer project:
-          viteConf.resolve.alias.pages = resolve(projectRoot, 'src/pages')
         }
 
         // docsector.config.js — always from consumer/project root
@@ -5726,7 +5797,7 @@ export function createQuasarConfig (options = {}) {
     },
 
     // Source files — point App.vue, router, store to the package in consumer mode
-    // Quasar prepends 'app/' to these, so use paths relative to projectRoot
+    // Quasar resolves these from the project root
     sourceFiles: isStandalone
       ? {}
       : {

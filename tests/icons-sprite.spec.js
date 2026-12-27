@@ -311,4 +311,25 @@ describe('icons-sprite builder', () => {
       vi.resetModules()
     }
   })
+
+  it('boot/icons warns about a missing name in dev, never about an icon Quasar draws itself', async () => {
+    vi.doMock('virtual:docsector-icons', () => ({ default: {} }))
+    vi.stubEnv('QUASAR_DEV', '1')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { default: iconsBoot } = await import('../src/boot/icons.js')
+      const $q = {}
+      iconsBoot({ app: { config: { globalProperties: { $q } } } })
+      $q.iconMapFn('M0 0h24v24H0z@@fill:none;&&M7 10l5 5 5-5z')
+      $q.iconMapFn('img:/images/logo.png')
+      expect(warn).not.toHaveBeenCalled()
+      $q.iconMapFn('unknown_icon')
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+      vi.unstubAllEnvs()
+      vi.doUnmock('virtual:docsector-icons')
+      vi.resetModules()
+    }
+  })
 })

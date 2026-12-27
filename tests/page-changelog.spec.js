@@ -29,7 +29,7 @@ import {
   resetPageHistoryBuildCache,
   splitPageHistoryByLocale
 } from '../src/page-history/collect.js'
-import { createQuasarConfig } from '../src/quasar.factory.js'
+import { createQuasarConfig, findGitHubRepo } from '../src/quasar.factory.js'
 
 // ! Isolated git environment — never inherits host ~/.gitconfig hooks, GPG
 //   signing, or ambient GIT_DIR/GIT_WORK_TREE variables
@@ -122,6 +122,14 @@ describe('page-history collector & URL safety', () => {
       }
     })).toEqual({ repo: 'acme/docs', branch: 'main' })
 
+    // ? A valid `repo` wins over the one `editBaseUrl` names
+    expect(parseGitHubRepoAndBranch({
+      github: {
+        repo: 'acme/docs',
+        editBaseUrl: 'https://github.com/fork/docs/edit/main/src/pages'
+      }
+    })).toEqual({ repo: 'acme/docs', branch: 'main' })
+
     expect(parseGitHubRepoAndBranch({
       github: { editBaseUrl: 'https://evilgithub.com/attacker/repo/edit/main/src/pages' }
     })).toEqual({ repo: null, branch: null })
@@ -139,6 +147,17 @@ describe('page-history collector & URL safety', () => {
     expect(isPageHistoryEnabled({ github: { repo: 'bootgly/bootgly_docs' } })).toBe(true)
     expect(isPageHistoryEnabled({ github: { repo: 'bootgly/bootgly_docs' }, pageHistory: { enabled: false } })).toBe(false)
     expect(isPageHistoryEnabled({ pageHistory: { enabled: true } })).toBe(true)
+  })
+
+  it('finds the repository of the "last updated" dates in the config source', () => {
+    const edit = "editBaseUrl: 'https://github.com/acme/docs/edit/main/src/pages'"
+
+    expect(findGitHubRepo(`github: { repo: 'org/site', ${edit} }`)).toBe('org/site')
+    expect(findGitHubRepo(`github: { ${edit} }`)).toBe('acme/docs')
+    // ? A full URL in `repo` is not an `owner/name`
+    expect(findGitHubRepo(`github: { repo: 'https://github.com/acme/docs', ${edit} }`)).toBe('acme/docs')
+    expect(findGitHubRepo("github: { repo: 'https://github.com/acme/docs' }")).toBeNull()
+    expect(findGitHubRepo('export default {}')).toBeNull()
   })
 
   it('collects git history across bilingual pages, follows renames, respects allowlist, and works inside a git subdirectory', async () => {

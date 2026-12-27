@@ -240,6 +240,37 @@ describe('release-pages-model', () => {
     ])
   })
 
+  it('leaves out a prerelease of another version, or one newer than the target', () => {
+    const list = (released, version, config) => buildReleasePagesModel({
+      pageEntries: [page('/page', config), page('/target', { version })],
+      allBooks: sampleBooks,
+      versions: [{ id: released, current: true, released: true }],
+      version
+    }).newPages.map(item => item.title)
+
+    expect(list('v1.5.0', 'v1.6.0-beta.1', { version: 'v1.6.0-beta.2' })).toEqual(['/target'])
+    expect(list('v1.6.0', 'v1.6.2', { version: 'v1.6.1-beta.1' })).toEqual(['/target'])
+    expect(list('v1.5.0', 'v1.7.0', { version: 'v1.6.0-beta.1' })).toEqual(['/target'])
+  })
+
+  it('reads the version in development from the selector when the current docs id is a name', () => {
+    const versions = [
+      { id: 'latest', current: true, released: true },
+      { id: 'v3.0.0-dev', released: false },
+      { id: 'v2.0.0-dev', released: false }
+    ]
+    const pageEntries = [page('/old', { version: 'v1.0.0' }), page('/coming', { version: 'v2.0.0' })]
+
+    const model = buildReleasePagesModel({ pageEntries, allBooks: sampleBooks, versions })
+    expect(model).toMatchObject({ version: 'v2.0.0', isUpcoming: true, totalCount: 1 })
+    expect(model.newPages[0].chip.kind).toBe('soon')
+    expect(resolveTargetRelease({ version: 'v1.0.0', versions }).isUpcoming).toBe(false)
+
+    // ? A beta of the target counts as still to come by the same rule
+    const beta = buildReleasePagesModel({ pageEntries: [page('/beta', { version: 'v2.0.0-beta.1' })], allBooks: sampleBooks, versions, version: 'v2.0.0' })
+    expect(beta.newPages.map(item => item.title)).toEqual(['/beta'])
+  })
+
   it('auto-selects the highest upcoming release and resolves soon/updating chips', () => {
     const versions = [
       { id: 'v1.6.0-beta.1', current: true, released: true },

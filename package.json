@@ -1,6 +1,6 @@
 {
   "name": "@docsector/docsector-reader",
-  "version": "4.36.0",
+  "version": "5.0.0",
   "description": "A documentation rendering engine built with Vue 3, Quasar v2 and Vite. Transform Markdown into beautiful, navigable documentation sites.",
   "productName": "Docsector Reader",
   "author": "Rodrigo de Araujo Vieira",
@@ -67,15 +67,15 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@quasar/app-vite": "^2.1.0",
-    "@quasar/cli": "^2.5.0",
+    "@quasar/app-vite": "^3.11.0",
+    "@quasar/cli": "^5.0.10",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "autoprefixer": "^10.4.2",
     "core-js": "^3.6.5",
     "github-slugger": "^2.0.0",
     "hjson": "^3.2.2",
-    "katex": "^0.17.0",
+    "katex": "^0.19.4",
     "markdown-it": "^14.2.0",
     "markdown-it-attrs": "^4.1.6",
     "markdown-it-task-lists": "^2.1.1",
@@ -86,10 +86,10 @@
   },
   "peerDependencies": {
     "@quasar/extras": "^1.16.12",
-    "quasar": "^2.16.6",
-    "vue": "^3.5.13",
-    "vue-i18n": "^9.0.0",
-    "vue-router": "^4.0.0",
+    "quasar": "^2.32.2",
+    "vue": "^3.5.34",
+    "vue-i18n": "^11.7.1",
+    "vue-router": "^5.7.7",
     "vuex": "^4.0.1"
   },
   "devDependencies": {
@@ -101,11 +101,11 @@
     "eslint-plugin-promise": "^6.0.0",
     "eslint-plugin-vue": "^9.0.0",
     "prettier": "^2.5.1",
-    "quasar": "^2.16.6",
+    "quasar": "^2.37.0",
     "vitest": "^4.1.9",
-    "vue": "^3.5.13",
-    "vue-i18n": "^9.0.0",
-    "vue-router": "^4.0.0",
+    "vue": "^3.5.48",
+    "vue-i18n": "^11.7.1",
+    "vue-router": "^5.7.7",
     "vuex": "^4.0.1"
   },
   "browserslist": [
@@ -120,10 +120,7 @@
     "last 5 Opera versions"
   ],
   "engines": {
-    "node": "^22 || ^20 || ^18",
+    "node": "^24 || ^22.22.0",
     "npm": ">= 9"
-  },
-  "overrides": {
-    "esbuild": "^0.28.1"
   }
 }

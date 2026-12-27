@@ -33,7 +33,7 @@ const homePath = computed(() => localizePath('/', locale.value, localeRouting))
 // ! Top links, computed once from the static config and the static routes, so
 //   the server markup and the hydrated menu agree: a page of this site opens
 //   in place (highlighted while open), anything else in a new tab
-const onLinkWarning = process.env.DEV ? message => console.warn(`[docsector] links: ${message}`) : undefined
+const onLinkWarning = import.meta.env.QUASAR_DEV ? message => console.warn(`[docsector] links: ${message}`) : undefined
 const rawTopLinks = Object.freeze({
   changelog: MenuLink.resolve(links.changelog, $router, { onWarning: onLinkWarning }),
   roadmap: MenuLink.resolve(links.roadmap, $router, { onWarning: onLinkWarning }),

@@ -70,6 +70,8 @@ export default boot(({ app, router, ssrContext, urlPath }) => {
     fallbackLocale: defaultLocale,
     missingWarn: false,
     fallbackWarn: false,
+    // Messages carry the Markdown of the pages, HTML included
+    warnHtmlMessage: false,
     messages
   })
 

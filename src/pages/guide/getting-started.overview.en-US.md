@@ -4,7 +4,7 @@ Docsector Reader is a **documentation rendering engine** built with Vue 3, Quasa
 
 ## Requirements
 
-- **Node.js** 18+ (LTS recommended)
+- **Node.js** 22.22+ or 24
 - **npm** 9+ or **yarn** 1.22+
 - A terminal emulator
 
