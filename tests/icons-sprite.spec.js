@@ -147,6 +147,10 @@ describe('icons-sprite builder', () => {
     const spriteUrl = urlMatch[1]
     expect(clientMod).toContain(`"home": "svguse:${spriteUrl}#home"`)
     expect(clientMod).toContain(`"arrow_forward": "svguse:${spriteUrl}#arrow_forward"`)
+    expect(clientMod).toContain(`"history": "svguse:${spriteUrl}#history"`)
+    expect(clientMod).toContain(`"new_releases": "svguse:${spriteUrl}#new_releases"`)
+    expect(clientMod).toContain(`"expand_more": "svguse:${spriteUrl}#expand_more"`)
+    expect(clientMod).toContain(`"open_in_new": "svguse:${spriteUrl}#open_in_new"`)
 
     const emitFile = vi.fn()
     await plugin.generateBundle.call({ emitFile })
@@ -157,6 +161,10 @@ describe('icons-sprite builder', () => {
     expect(emitted.source).toMatch(/^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg">/)
     expect(emitted.source).toContain('<symbol id="home"')
     expect(emitted.source).toContain('<symbol id="arrow_forward"')
+    expect(emitted.source).toContain('<symbol id="history"')
+    expect(emitted.source).toContain('<symbol id="new_releases"')
+    expect(emitted.source).toContain('<symbol id="expand_more"')
+    expect(emitted.source).toContain('<symbol id="open_in_new"')
 
     // 2. Fresh SSR plugin instance produces identical virtual module URL and skips asset emission
     const ssrPlugin = createQuasarConfig({ projectRoot }).build.vitePlugins.find(p => p?.name === 'docsector-icons')

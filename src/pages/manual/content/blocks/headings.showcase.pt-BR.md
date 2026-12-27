@@ -12,7 +12,11 @@ Veja como os títulos aparecem quando renderizados a partir do Markdown:
 
 ###### Este é um H6
 
-Cada título acima cria uma âncora na árvore de ToC à direita. Clique em qualquer título para navegar diretamente até ele. Note como o hash da URL atualiza e a árvore de ToC destaca o título selecionado.
+### Seção com chip de versão :status="new";
+
+#### Seção de detalhe em rascunho :status="draft";
+
+Cada título acima cria uma âncora na árvore de ToC à direita. Clique em qualquer título para navegar diretamente até ele. Note como o hash da URL atualiza e a árvore de ToC destaca o título selecionado sem carregar atributos brutos de versão.
 
 ## Uso no Markdown
 

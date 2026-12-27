@@ -120,6 +120,9 @@
  * @param {Object} [config.ads] - Your own ad creatives above the content of every overview/showcase/vs page (never the home page)
  * @param {boolean} [config.ads.enabled=false] - Only the boolean true enables the ad; with no valid creative, an example ad points to the sponsors fallback URL
  * @param {Array<{href: string, title: string|Object, text?: string|Object, image?: string}>} [config.ads.items] - Creatives; title/text are strings or locale maps
+ * @param {Object} [config.pageHistory] - Per-page git changelog drawer settings (button placed beside the ToC toggle)
+ * @param {boolean} [config.pageHistory.enabled] - Auto-enabled when `github.repo` or `github.editBaseUrl` is configured; set `true`/`false` to force on or off
+ * @param {number} [config.pageHistory.maxCommits=50] - Maximum number of commits stored per page file (0 = unlimited)
  * @returns {Object} Resolved Docsector configuration
  */
 export function createDocsector (config = {}) {
@@ -259,7 +262,10 @@ export function createDocsector (config = {}) {
       timeoutMs: 8000,
       fallbackToLocal: true,
       ...config.homePage
-    }
+    },
+
+    // ? passed through as written — defaults live in src/page-history/client.js
+    pageHistory: config.pageHistory || null
   }
 }
 

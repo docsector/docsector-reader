@@ -12,7 +12,11 @@ Here is how headings appear when rendered from Markdown:
 
 ###### This is an H6
 
-Each heading above creates an anchor in the right-side ToC tree. Click on any heading to navigate directly to it. Notice how the URL hash updates and the ToC tree highlights the selected heading.
+### Section with a version chip :status="new";
+
+#### Draft detail section :status="draft";
+
+Each heading above creates an anchor in the right-side ToC tree. Click on any heading to navigate directly to it. Notice how the URL hash updates and the ToC tree highlights the selected heading without carrying raw version attributes.
 
 ## Usage in Markdown
 

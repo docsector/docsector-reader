@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import docsectorConfig from 'docsector.config.js'
+import { homePageSourceMode } from 'virtual:docsector-homepage-override'
 
 import useNavigator from '../composables/useNavigator'
 import { getReadingProgressState } from '../composables/useReadingProgress'
@@ -12,6 +13,8 @@ import { ANCHOR_SCROLL_EXTRA_BOTTOM_PROPERTY } from '../composables/anchor-scrol
 import { HEADER_HEIGHT_KEY, resolvePageMinHeight } from '../composables/page-offset'
 import { normalizeAiAssistantConfig } from '../ai-assistant/config'
 import { getAssistantRightRailState } from '../ai-assistant/layout'
+import { usesRemoteReadmeHomeContent } from '../home-page-mode'
+import { isPageHistoryEnabled, resolvePageFileKey } from '../page-history/client.js'
 import { resolveRoutePageLayout } from '../page-layout'
 import { normalizeSponsorsConfig } from '../sponsors/config'
 import { normalizeLocaleRouting, stripLocalePrefix } from '../i18n/routing'
@@ -25,6 +28,8 @@ import DPageSponsors from './DPageSponsors.vue'
 //   LLM answers) loads only when the panel actually renders — it would
 //   otherwise drag markdown-it into every page's critical path
 const DAssistantPanel = defineAsyncComponent(() => import('./DAssistantPanel.vue'))
+// ? Async on purpose: page changelog drawer stays out of initial page JS until clicked
+const DPageChangelog = defineAsyncComponent(() => import('./DPageChangelog.vue'))
 
 const store = useStore()
 const router = useRouter()
@@ -59,6 +64,13 @@ const pageLayout = computed(() => resolveRoutePageLayout(route))
 const showSubmenu = computed(() => pageLayout.value.submenu)
 const submenuHeight = ref(showSubmenu.value ? '36px' : '0px')
 const showToc = computed(() => pageLayout.value.toc)
+const usesRemoteReadmeHome = computed(() => usesRemoteReadmeHomeContent({
+  pageBase: store.state.page.base,
+  homePageSourceMode
+}))
+const showChangelog = computed(() => isPageHistoryEnabled(docsectorConfig) && !usesRemoteReadmeHome.value)
+const changelogOpen = ref(false)
+const changelogMounted = ref(false)
 const showPageMeta = computed(() => !props.disableNav && pageLayout.value.footer)
 const isFullwidthContent = computed(() => pageLayout.value.contentWidth === 'fullwidth')
 // ? The first min-height (SSR and hydration) sits below the real header: a
@@ -242,6 +254,25 @@ const currentPageTitle = computed(() => {
   return data?.[locale.value]?.title || data?.['*']?.title || data?.['en-US']?.title || ''
 })
 
+const changelogFileKey = computed(() => resolvePageFileKey({
+  route,
+  store,
+  lang: locale.value || localeRouting.defaultLocale
+}))
+const changelogFallbackFileKey = computed(() => resolvePageFileKey({
+  route,
+  store,
+  lang: localeRouting.defaultLocale
+}))
+
+const toggleChangelog = () => {
+  if (!showChangelog.value) return
+  if (!changelogMounted.value) {
+    changelogMounted.value = true
+  }
+  changelogOpen.value = !changelogOpen.value
+}
+
 const toggleSectionsTree = () => {
   if (!showToc.value) return
   layoutMeta.value = !layoutMeta.value
@@ -409,6 +440,8 @@ onBeforeUnmount(() => {
 })
 
 watch(() => route.fullPath, () => {
+  changelogOpen.value = false
+
   // ? Close the mobile ToC dialog on navigation (including anchor taps);
   //   desktop keeps its rail (width 0 = Screen not measured yet — skip)
   if ($q.screen.width !== 0 && rightRailState.value.isMobile) {
@@ -474,9 +507,21 @@ watch(() => route.fullPath, () => {
           />
         </q-btn-group>
       </q-toolbar-title>
-      <q-btn v-if="showToc" class="d-submenu__toggle" :class="layoutMeta ? 'active' : null" @click="toggleSectionsTree" icon="account_tree" :aria-label="$t('page.edit.anchor')">
-        <q-tooltip>{{ $t('page.edit.anchor') }}</q-tooltip>
-      </q-btn>
+      <div v-if="showChangelog || showToc" class="d-submenu__actions">
+        <q-btn
+          v-if="showChangelog"
+          class="d-submenu__toggle d-submenu__changelog"
+          :class="changelogOpen ? 'active' : null"
+          icon="history"
+          :aria-label="$t('page.changelog.button')"
+          @click="toggleChangelog"
+        >
+          <q-tooltip>{{ $t('page.changelog.button') }}</q-tooltip>
+        </q-btn>
+        <q-btn v-if="showToc" class="d-submenu__toggle" :class="layoutMeta ? 'active' : null" @click="toggleSectionsTree" icon="account_tree" :aria-label="$t('page.edit.anchor')">
+          <q-tooltip>{{ $t('page.edit.anchor') }}</q-tooltip>
+        </q-btn>
+      </div>
     </div>
   </q-toolbar>
 
@@ -599,6 +644,13 @@ watch(() => route.fullPath, () => {
       />
     </div>
   </q-dialog>
+  <d-page-changelog
+    v-if="showChangelog && changelogMounted"
+    v-model="changelogOpen"
+    :file-key="changelogFileKey"
+    :fallback-file-key="changelogFallbackFileKey"
+    :page-title="currentPageTitle"
+  />
 </q-page-container>
 </template>
 
@@ -742,6 +794,12 @@ body.body--dark .d-mobile-anchor-dialog .d-mobile-anchor-dialog__panel--sponsore
     margin: 0 auto
     display: flex
     align-items: center
+    align-self: stretch
+
+  .d-submenu__actions
+    display: inline-flex
+    align-items: stretch
+    flex: 0 0 auto
     align-self: stretch
 
   .d-submenu__toggle

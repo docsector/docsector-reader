@@ -46,6 +46,7 @@ import { createAiSearchIndexArtifacts } from './ai-assistant/indexing.js'
 import { applyFrontmatterOverlayToRoutes, compileFrontmatterPatch, fingerprintFrontmatter, parseFrontmatter, resolveSubpageMeta, stripFrontmatter } from './frontmatter.js'
 import { MARKDOWN_AGENT_USER_AGENT_SOURCE, matchesMarkdownAgentUserAgent } from './markdown-agent.js'
 import { buildHreflangAlternates, extractLocaleFromMarkdownFilename, localizePath, normalizeLocaleRouting } from './i18n/routing.js'
+import { collectPageHistory, isPageHistoryEnabled, splitPageHistoryByLocale } from './page-history/collect.js'
 import { escapeHtml, resolvePageSeoDescription, resolvePageSeoTitle } from './page-seo.js'
 import { appendSitemapsToRobots, createSitemap } from './sitemap.js'
 import { THEME_INLINE_SCRIPT } from './theme.inline.js'
@@ -281,6 +282,52 @@ function resolveSearchIndexLangs (config) {
   }
 
   return langs
+}
+
+/**
+ * Build the explicit allowlist of published `src/pages/`-relative Markdown keys
+ * for page-history extraction: excludes `config === null`, `empty`, `draft`,
+ * shortcuts, and unregistered files on disk so unpublished content is never
+ * disclosed in `page-history.<lang>.json`.
+ */
+function collectPublishedHistoryRelKeys ({ pageEntries = [], langs = [], config = {}, homepageMode = null } = {}) {
+  const keys = []
+  const seen = new Set()
+  const addKey = (relKey) => {
+    const normalized = normalizePathForMatch(relKey).replace(/^\/+/, '')
+    if (!normalized || seen.has(normalized)) return
+    seen.add(normalized)
+    keys.push(normalized)
+  }
+
+  for (const entry of pageEntries) {
+    const { page } = entry || {}
+    if (!page || page.config === null) continue
+    if (page.config.status === 'empty' || page.config.status === 'draft') continue
+    if (typeof page.config?.link?.to === 'string' && page.config.link.to.trim().length > 0) continue
+
+    const subpages = ['overview']
+    if (page.config.subpages?.showcase) subpages.push('showcase')
+    if (page.config.subpages?.vs) subpages.push('vs')
+
+    const sourceRoot = String(entry.sourceRoot || '').replace(/^\/+|\/+$/g, '')
+    const base = `${entry.book}${entry.pagePath || ''}`.replace(/^\/+/, '')
+    const prefix = sourceRoot ? `${sourceRoot}/${base}` : base
+
+    for (const subpage of subpages) {
+      for (const lang of langs) {
+        addKey(`${prefix}.${subpage}.${lang}.md`)
+      }
+    }
+  }
+
+  if ((homepageMode ?? config?.homePage?.source) !== 'remote-readme') {
+    for (const lang of langs) {
+      addKey(`Homepage.${lang}.md`)
+    }
+  }
+
+  return keys
 }
 
 /**
@@ -3280,13 +3327,18 @@ function createMarkdownEndpointPlugin (projectRoot) {
       let markdownNegotiationEnabled = true
       let markdownAgentFallback = true
       let homepageByLang = null
+      let homepageMode = null
       let agentSearch = null
+      let loadedConfig = {}
+      let configLoaded = false
 
       const configReady = (async () => {
         try {
           const configUrl = pathToFileURL(resolve(projectRoot, 'docsector.config.js')).href
           const { default: config } = await import(configUrl)
 
+          loadedConfig = config || {}
+          configLoaded = true
           defaultLang = config.defaultLanguage || config.languages?.[0]?.value || 'en-US'
           localeRouting = normalizeLocaleRouting(config)
           const markdownNegotiationConfig = config.markdownNegotiation || {}
@@ -3296,6 +3348,7 @@ function createMarkdownEndpointPlugin (projectRoot) {
 
           const sources = await resolveHomePageSources(projectRoot, config, { logPrefix: '[docsector]' })
           homepageByLang = sources.byLang
+          homepageMode = sources.mode
 
           // ? last, so a config problem here can never switch the endpoint off
           reportConfigWarnings(config)
@@ -3350,6 +3403,44 @@ function createMarkdownEndpointPlugin (projectRoot) {
             res.end(JSON.stringify(searchIndex))
           } catch (error) {
             console.warn(`[docsector] Could not build search index: ${error?.message || String(error)}`)
+            res.statusCode = 404
+            res.end('{}')
+          }
+          return
+        }
+
+        // Serve per-locale git page history in dev on demand (read-only: never
+        // mutates `.git/` via `--unshallow`, fail-closed when config failed to load)
+        const pageHistoryMatch = url.pathname.match(/^\/page-history\.([A-Za-z0-9-]+)\.json$/)
+        if (pageHistoryMatch) {
+          const requestedLang = pageHistoryMatch[1]
+          if (!configLoaded || !isPageHistoryEnabled(loadedConfig) || !localeRouting.byLocale.has(requestedLang)) {
+            res.statusCode = 404
+            res.end('{}')
+            return
+          }
+
+          try {
+            booksRegistryPromise = booksRegistryPromise || loadBooksRegistry(projectRoot)
+            const { pageEntries } = await booksRegistryPromise
+            const allowedRelKeys = collectPublishedHistoryRelKeys({
+              pageEntries,
+              langs: [requestedLang],
+              config: loadedConfig,
+              homepageMode
+            })
+            const history = await collectPageHistory(projectRoot, {
+              config: loadedConfig,
+              allowedRelKeys,
+              allowUnshallow: false,
+              forceRefresh: true
+            })
+            const byLocale = splitPageHistoryByLocale(history, [requestedLang])
+            res.statusCode = 200
+            res.setHeader('Content-Type', 'application/json; charset=utf-8')
+            res.end(JSON.stringify(byLocale[requestedLang] || { v: 1, shallow: false, repo: null, branch: null, pagesPath: 'src/pages', commits: {}, files: {} }))
+          } catch (error) {
+            console.warn(`[docsector] Could not collect page history: ${error?.message || String(error)}`)
             res.statusCode = 404
             res.end('{}')
           }
@@ -3685,6 +3776,22 @@ function createMarkdownBuildPlugin (projectRoot) {
         writeFileSync(resolve(distDir, `search-index.${lang}.json`), JSON.stringify(searchIndex))
       }
       console.log(`\x1b[36m[docsector]\x1b[0m Generated ${searchIndexLangs.length} search index file(s)`)
+
+      // Generate per-language git page history manifests (fetched lazily on first Changelog click)
+      if (isPageHistoryEnabled(config)) {
+        const allowedRelKeys = collectPublishedHistoryRelKeys({
+          pageEntries,
+          langs: searchIndexLangs,
+          config,
+          homepageMode: homepageSources.mode
+        })
+        const fullHistory = await collectPageHistory(projectRoot, { config, allowedRelKeys })
+        const byLocale = splitPageHistoryByLocale(fullHistory, searchIndexLangs)
+        for (const lang of searchIndexLangs) {
+          writeFileSync(resolve(distDir, `page-history.${lang}.json`), JSON.stringify(byLocale[lang]))
+        }
+        console.log(`\x1b[36m[docsector]\x1b[0m Generated ${searchIndexLangs.length} page history file(s)`)
+      }
 
       const siteUrl = (config.siteUrl || '').replace(/\/+$/, '')
       const generatedAt = new Date().toISOString()

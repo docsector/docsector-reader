@@ -50,6 +50,21 @@ Quando o usuário faz scroll no conteúdo da página, o observador de scroll do 
 
 Quando os [Patrocinadores](/manual/basic/sponsors/overview/) estão ativos, os logos ficam logo abaixo da árvore, na mesma coluna, e seguem a visibilidade dela.
 
+## Histórico da Página
+
+Ao lado do botão de alternância do Índice da Página (`account_tree`) na barra de submenu fica o botão **Histórico da página** (`history`). Ao clicar, abre um painel lateral direito com o histórico de commits Git do arquivo Markdown localizado da página atual (data, resumo do commit, autor e links diretos para o commit no GitHub quando `github.repo` ou `github.editBaseUrl` está configurado).
+
+No build, o Docsector extrai o histórico de commits das páginas publicadas em `src/pages/` em uma única passagem `git log -M --first-parent --relative` (acompanhando renomeações de arquivos e funcionando em subdiretórios de monorepo) e gera manifestos compactos e deduplicados por idioma (`page-history.<lang>.json`), carregados sob demanda apenas quando o leitor abre o painel — mantendo o bundle inicial intacto. Em clones rasos onde o unshallow falha, o painel informa o histórico parcial e oferece um link direto para o histórico completo do arquivo no GitHub.
+
+O Histórico da Página ativa automaticamente sempre que `github.repo` ou `github.editBaseUrl` estiver configurado (evitando que repositórios privados sem configuração GitHub publiquem metadados de commits sem querer). Sobrescreva via `pageHistory` em `docsector.config.js`:
+
+```javascript
+pageHistory: &#123;
+  enabled: true,    // ativo automaticamente com github.repo / editBaseUrl; defina true/false para forçar
+  maxCommits: 50    // máximo de commits retidos por arquivo de página (0 = ilimitado)
+&#125;
+```
+
 ## Estilização
 
 A árvore usa a estilização padrão de árvore do Quasar com cores customizadas para modos claro/escuro. Nós selecionados recebem fundo com a cor primária. O texto dos títulos é exibido em negrito a 15px.

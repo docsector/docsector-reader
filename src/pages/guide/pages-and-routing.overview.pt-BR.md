@@ -53,6 +53,8 @@ O chip de uma página — exibido no menu e inline ao lado do título da página
 
 **em breve** fica só para uma página cuja feature ainda não saiu; uma página que já existe e só será atualizada num release futuro mostra **atualizando**. Um status `draft` ou `empty` sempre vence, o chip da própria página vence o das suas atualizações, e uma atualização da última minor lançada vence uma futura. Um release que ainda não saiu é dito no futuro: o tooltip diz "Chega na" / "Será atualizado na", e abaixo da data de última atualização ele aparece como `Chega na: ...` e `Será atualizado na: ...` em vez de `Novo em: ...` e `Atualizado em: ...`. As páginas de uma versão arquivada são medidas contra o mesmo último release, então os chips antigos delas somem. Sem nenhuma versão lançada que dê para ler, só aparece o chip legado de `status: 'new'`. Todo release futuro que a documentação atual cita também entra no seletor de versões como **em desenvolvimento** (veja o Seletor de Versões).
 
+Seções individuais (`h2`–`h6`) também podem exibir os mesmos chips dinâmicos diretamente no Markdown usando a sintaxe final `:attr;` — por exemplo `## Respostas em stream :version="v2.2.0";` ou `### Retry backoff :updated="v2.1.0, v2.2.0";` — mantendo os slugs das âncoras e os rótulos do Índice da Página limpos (veja [Títulos](/manual/content/blocks/headings/overview/)). Para resumir todas as páginas adicionadas ou atualizadas no release atual ou próximo em uma página inicial, use o bloco automático [Páginas do Release](/manual/content/blocks/release-pages/overview/).
+
 ## Nós de Categoria
 
 Defina `config: null` para criar um nó de agrupamento não-navegável. Útil para criar títulos de seção no menu lateral:

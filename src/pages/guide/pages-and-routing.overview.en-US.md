@@ -53,6 +53,8 @@ The chip of a page — shown in the menu and inline beside the page title (`h1`)
 
 **soon** is only for a page whose feature is not out yet; a page that already exists and is only updated in a future release shows **updating**. A `draft` or `empty` status always wins, the page's own chip wins over its updates, and an update of the latest released minor wins over a future one. A release that is not out yet is told in the future tense: its tooltip says "Coming in" / "Will be updated in", and under the last updated date it reads `Coming in: ...` and `Will be updated in: ...` instead of `New in: ...` and `Updated in: ...`. Pages of an archived version are measured against the same latest release, so their old chips are gone. With no released version that parses, only the legacy `status: 'new'` chip shows. Every future release the current docs name also joins the version selector as **in development** (see the Version Switcher).
 
+Individual section headings (`h2`–`h6`) can also carry the same live version chips directly in Markdown using trailing `:attr;` syntax — for example `## Stream responses :version="v2.2.0";` or `### Retry backoff :updated="v2.1.0, v2.2.0";` — while keeping heading anchor slugs and Table of Contents labels clean (see [Headings](/manual/content/blocks/headings/overview/)). To summarize all pages added or updated in the active or upcoming release on a landing page, use the automatic [Release Pages](/manual/content/blocks/release-pages/overview/) block.
+
 ## Category Nodes
 
 Set `config: null` to create a non-navigable grouping node. This is useful for creating section titles in the sidebar menu:

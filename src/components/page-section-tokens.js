@@ -9,6 +9,7 @@ import { normalizePageFaq, parseFrontmatter } from '../frontmatter.js'
 import { localizeDocHref } from '../i18n/routing.js'
 import { installInlineCodeCopyRenderer } from './inline-code-copy.js'
 import { loadMathCss } from './page-tokens-support.js'
+import { normalize as normalizeUpdatedVersions, parse as parseSemver } from './page-version-status.js'
 
 const ALERT_MESSAGE_TYPES = new Set([
   'note',
@@ -28,6 +29,7 @@ const EMBEDDED_URL_MARKER_PREFIX = '@@DOCSECTOR_EMBEDDED_URL_'
 const CODE_EXAMPLE_MARKER_PREFIX = '@@DOCSECTOR_CODE_EXAMPLE_'
 const TERMINAL_MARKER_PREFIX = '@@DOCSECTOR_TERMINAL_'
 const API_BLOCK_MARKER_PREFIX = '@@DOCSECTOR_API_BLOCK_'
+const RELEASE_PAGES_MARKER_PREFIX = '@@DOCSECTOR_RELEASE_PAGES_'
 const CODE_SEGMENT_MARKER_PREFIX = '@@DOCSECTOR_CODE_SEGMENT_'
 
 // ! A table nested in a hint or a list item gets the same scroll wrapper as a
@@ -856,6 +858,99 @@ const extractApiBlocks = (source = '') => {
   }
 }
 
+const parseNullableBooleanAttribute = (raw) => {
+  if (raw === undefined || raw === null || raw === '') {
+    return null
+  }
+
+  const normalized = String(raw).trim().toLowerCase()
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true
+  if (['0', 'false', 'no', 'off'].includes(normalized)) return false
+  return null
+}
+
+const RELEASE_PAGES_OPEN_TAG = '<d-block-release-pages'
+const RELEASE_PAGES_CLOSE_TAG = '</d-block-release-pages>'
+
+const extractReleasePagesBlocks = (source = '') => {
+  const text = String(source)
+  // ! ASCII-only: `toLowerCase()` turns `İ` into two code units, which would
+  //   shift every offset found in `lower` and used to slice `text`
+  const lower = text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase())
+  const map = new Map()
+
+  if (!lower.includes(RELEASE_PAGES_OPEN_TAG)) {
+    return { source: text, releasePagesMap: map }
+  }
+
+  let index = 0
+  let cursor = 0
+  let out = ''
+
+  // @@ Single forward scan — a tag with no `>` ends it at once
+  while (cursor < text.length) {
+    const start = lower.indexOf(RELEASE_PAGES_OPEN_TAG, cursor)
+    if (start === -1) {
+      out += text.slice(cursor)
+      break
+    }
+
+    const afterTag = start + RELEASE_PAGES_OPEN_TAG.length
+    const boundary = text[afterTag]
+    if (boundary && !/[\s/>]/.test(boundary)) {
+      out += text.slice(cursor, afterTag)
+      cursor = afterTag
+      continue
+    }
+
+    const openEnd = text.indexOf('>', afterTag)
+    if (openEnd === -1) {
+      out += text.slice(cursor)
+      break
+    }
+
+    const rawHeader = text.slice(afterTag, openEnd)
+    const isSelfClosing = /\/\s*$/.test(rawHeader)
+    let end = openEnd + 1
+
+    if (!isSelfClosing) {
+      const closeStart = lower.indexOf(RELEASE_PAGES_CLOSE_TAG, openEnd + 1)
+      if (closeStart === -1) {
+        out += text.slice(cursor, openEnd + 1)
+        cursor = openEnd + 1
+        continue
+      }
+      end = closeStart + RELEASE_PAGES_CLOSE_TAG.length
+    }
+
+    const rawAttrs = isSelfClosing ? rawHeader.replace(/\/\s*$/, '') : rawHeader
+    const attrs = parseCustomTagAttributes(rawAttrs)
+    const books = decodeHtmlEntities(attrs.books || '')
+      .split(/[\s,]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+
+    const marker = `${RELEASE_PAGES_MARKER_PREFIX}${index}@@`
+    index++
+
+    map.set(marker, {
+      version: decodeHtmlEntities(attrs.version || '').trim(),
+      title: decodeHtmlEntities(attrs.title || '').trim(),
+      subtitle: decodeHtmlEntities(attrs.subtitle || '').trim(),
+      books,
+      expanded: parseNullableBooleanAttribute(attrs.expanded)
+    })
+
+    out += `${text.slice(cursor, start)}\n${marker}\n`
+    cursor = end
+  }
+
+  return {
+    source: out,
+    releasePagesMap: map
+  }
+}
+
 const parseFenceAttributes = (raw = '') => {
   const parsed = {}
   const pattern = /([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s;]+))/g
@@ -1234,7 +1329,57 @@ const buildFaqToken = (items, { markdownInline, markdownEnv, parserState, codeTo
   })
 })
 
-const createMarkdownBlockParser = (localizeHref = null) => {
+const installHeadingVersionAttrs = (markdown, { allowHeadingTokens = true } = {}) => {
+  // ! Shield heading inline children from markdown-it-attrs (curly_attributes),
+  //   which only carries code-fence attributes (filename/group/tab/breadcrumb/toolbar)
+  //   but would otherwise strip arbitrary trailing `:...;` text from headings
+  //   (such as `## :version="v1.6.0";` or `## Heading :unknown="foo";`).
+  const shieldedHeadingChildren = new WeakMap()
+
+  markdown.core.ruler.before('curly_attributes', 'docsector_heading_version_attrs', (state) => {
+    const tokens = state.tokens
+
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]
+      if (token.type !== 'heading_open') {
+        continue
+      }
+
+      const inline = tokens[i + 1]
+      if (inline?.type !== 'inline') {
+        continue
+      }
+
+      // ? Only top-level headings (level === 0) emit d-h2..d-h6 section tokens;
+      //   headings nested inside blockquotes or lists render inline HTML and
+      //   must keep any `:attr;` text untouched.
+      if (allowHeadingTokens && token.level === 0 && /^h[2-6]$/.test(token.tag)) {
+        const meta = extractHeadingVersionMeta(inline)
+        if (meta !== null) {
+          token.meta = { ...(token.meta || {}), headingVersion: meta }
+        }
+      }
+
+      if (Array.isArray(inline.children) && inline.children.length > 0) {
+        shieldedHeadingChildren.set(inline, inline.children)
+        inline.children = []
+      }
+    }
+  })
+
+  markdown.core.ruler.after('curly_attributes', 'docsector_heading_version_restore', (state) => {
+    for (const token of state.tokens) {
+      if (token.type === 'inline' && shieldedHeadingChildren.has(token)) {
+        token.children = shieldedHeadingChildren.get(token)
+        shieldedHeadingChildren.delete(token)
+      }
+    }
+  })
+
+  return markdown
+}
+
+const createMarkdownBlockParser = (localizeHref = null, { allowHeadingTokens = true } = {}) => {
   const markdown = installLinkLocalizer(installInlineCodeCopyRenderer(installMathSupport(new MarkdownIt({
     html: true
   }))), localizeHref)
@@ -1244,6 +1389,7 @@ const createMarkdownBlockParser = (localizeHref = null) => {
     rightDelimiter: ';',
     allowedAttributes: ['filename', 'group', 'tab', 'breadcrumb', 'toolbar']
   })
+  installHeadingVersionAttrs(markdown, { allowHeadingTokens })
   markdown.use(taskLists, {
     enabled: false,
     label: false,
@@ -1270,6 +1416,161 @@ const createParserState = () => ({
   codeIndex: 0,
   headingSlugger: new GithubSlugger()
 })
+
+const HEADING_VERSION_ATTRS = new Set(['version', 'updated', 'status'])
+const HEADING_STATUS_VALUES = new Set(['draft', 'empty', 'new'])
+
+const parseHeadingVersionAttrBlock = (raw = '') => {
+  const body = String(raw).trim()
+  if (body === '') {
+    return null
+  }
+
+  // ! Sticky (/y) anchored matching runs strictly O(n) — never backtracks across
+  //   unmatched words on untrusted inputs
+  const parsed = Object.create(null)
+  const pattern = /\s*([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`;]+))/y
+  pattern.lastIndex = 0
+  let count = 0
+
+  while (pattern.lastIndex < body.length) {
+    const match = pattern.exec(body)
+    if (match === null) {
+      return null
+    }
+
+    const key = match[1].toLowerCase()
+    if (!HEADING_VERSION_ATTRS.has(key)) {
+      return null
+    }
+
+    const value = (match[2] ?? match[3] ?? match[4] ?? '').trim()
+    parsed[key] = value
+    count++
+  }
+
+  return count > 0 ? parsed : null
+}
+
+/**
+ * Extract trailing `:version="...";`, `:updated="...";`, and `:status="...";`
+ * attributes from an `h2`–`h6` inline token, mutating `inlineElement.children`
+ * only after validating the parsed metadata so both the generated anchor slug
+ * and the rendered heading / ToC label stay clean. Runs strictly O(n) right-to-left
+ * and never inspects `code_inline` tokens or non-heading blocks.
+ */
+const extractHeadingVersionMeta = (inlineElement) => {
+  const children = inlineElement?.children
+  if (!Array.isArray(children) || children.length === 0) {
+    return null
+  }
+
+  let trailingIndex = children.length - 1
+  while (trailingIndex >= 0 && children[trailingIndex]?.type === 'text' && children[trailingIndex].content.trim() === '') {
+    trailingIndex--
+  }
+
+  if (trailingIndex < 0 || children[trailingIndex]?.type !== 'text') {
+    return null
+  }
+
+  const target = children[trailingIndex]
+  const text = target.content
+  const blocks = []
+  let end = text.length
+
+  // @@ Peel one or more trailing `:...;` attribute blocks right-to-left in O(n)
+  while (end > 0) {
+    while (end > 0 && /\s/.test(text[end - 1])) {
+      end--
+    }
+    if (end === 0 || text[end - 1] !== ';') {
+      break
+    }
+
+    const colonIndex = text.lastIndexOf(':', end - 2)
+    if (colonIndex === -1) {
+      break
+    }
+    if (colonIndex > 0 && !/\s/.test(text[colonIndex - 1])) {
+      break
+    }
+
+    const candidateBody = text.slice(colonIndex + 1, end - 1)
+    if (candidateBody.includes(';')) {
+      break
+    }
+
+    const parsed = parseHeadingVersionAttrBlock(candidateBody)
+    if (parsed === null) {
+      break
+    }
+
+    blocks.unshift(parsed)
+    end = colonIndex
+  }
+
+  if (blocks.length === 0) {
+    return null
+  }
+
+  const remainingText = text.slice(0, end)
+
+  // ? Never strip a heading down to an empty label
+  const hasOtherVisibleChild = children.slice(0, trailingIndex).some((child) => {
+    return child.type !== 'text' || child.content.trim() !== ''
+  })
+  if (!hasOtherVisibleChild && remainingText.trim() === '') {
+    return null
+  }
+
+  let version = ''
+  const updatedRaw = []
+  let status = ''
+
+  for (const block of blocks) {
+    if (typeof block.version === 'string' && block.version !== '') {
+      if (parseSemver(block.version) === null) {
+        return null
+      }
+      version = block.version
+    }
+    if (typeof block.updated === 'string' && block.updated !== '') {
+      const parts = block.updated.split(/[\s,]+/).filter(Boolean)
+      if (parts.length === 0 || parts.some(part => parseSemver(part) === null)) {
+        return null
+      }
+      updatedRaw.push(...parts)
+    }
+    if (typeof block.status === 'string' && block.status !== '') {
+      const normalizedStatus = block.status.toLowerCase()
+      if (!HEADING_STATUS_VALUES.has(normalizedStatus)) {
+        return null
+      }
+      status = normalizedStatus
+    }
+  }
+
+  const updated = normalizeUpdatedVersions(updatedRaw)
+  const meta = {}
+  if (version !== '') meta.version = version
+  if (updated.length > 0) meta.updated = updated
+  if (status !== '') meta.status = status
+
+  if (Object.keys(meta).length === 0) {
+    return null
+  }
+
+  // @ Validated: now strip the trailing attribute text from the heading token
+  target.content = remainingText.replace(/\s+$/, '')
+  if (target.content === '') {
+    children.splice(trailingIndex)
+  } else {
+    children.splice(trailingIndex + 1)
+  }
+
+  return meta
+}
 
 const getHeadingAnchorId = (markdown, currentTag, element, env, parserState) => {
   if (!currentTag || !currentTag.match(/^h[2-6]$/)) {
@@ -1379,6 +1680,7 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
   const { source: sourceWithCodeExamples, codeExampleMap } = extractCodeExampleBlocks(sourceWithEmbeddedUrls)
   const { source: sourceWithTerminals, terminalMap } = extractTerminalBlocks(sourceWithCodeExamples)
   const { source: sourceWithApiBlocks, apiBlockMap } = extractApiBlocks(sourceWithTerminals)
+  const { source: sourceWithReleasePages, releasePagesMap } = extractReleasePagesBlocks(sourceWithApiBlocks)
 
   fileMap.forEach((data, marker) => {
     fileMap.set(marker, {
@@ -1408,14 +1710,15 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
     })
   })
 
-  const markdown = createMarkdownBlockParser(localizeHref)
+  const markdown = createMarkdownBlockParser(localizeHref, { allowHeadingTokens })
   const markdownInline = createMarkdownInlineParser(localizeHref)
   const markdownEnv = {}
-  const parsed = markdown.parse(restoreShieldedCodeSegments(sourceWithApiBlocks, codeSegmentsMap), markdownEnv)
+  const parsed = markdown.parse(restoreShieldedCodeSegments(sourceWithReleasePages, codeSegmentsMap), markdownEnv)
   const tokens = []
 
   let level = 0
   let tag = ''
+  let headingVersionMeta = null
 
   const blockquote = {
     depth: 0,
@@ -1556,10 +1859,12 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
       switch (element.type) {
         case 'heading_open':
           tag = allowHeadingTokens ? element.tag : 'p'
+          headingVersionMeta = allowHeadingTokens ? (element.meta?.headingVersion || null) : null
           break
         case 'paragraph_open':
         case 'list_item_open':
           tag = element.tag
+          headingVersionMeta = null
           break
       }
 
@@ -1756,6 +2061,21 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
             break
           }
 
+          if (releasePagesMap.has(element.content.trim())) {
+            const data = releasePagesMap.get(element.content.trim())
+
+            tokens.push({
+              tag: 'release-pages',
+              map: element.map,
+              version: data.version,
+              title: data.title,
+              subtitle: data.subtitle,
+              books: data.books,
+              expanded: data.expanded
+            })
+            break
+          }
+
           if (tag === 'p') {
             const imageToken = parseStandaloneImageToken(element.content)
 
@@ -1773,8 +2093,10 @@ export const tokenizePageSectionSource = (source = '', options = {}) => {
             map: element.map,
             anchorId,
             content: element.content,
-            info: element.info
+            info: element.info,
+            ...(headingVersionMeta || {})
           })
+          headingVersionMeta = null
           break
         }
 

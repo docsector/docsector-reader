@@ -1,6 +1,7 @@
 <script setup>
 import { watch, onMounted, onUpdated } from 'vue'
 
+import useHeadingStatus from '../composables/useHeadingStatus'
 import useNavigator from '../composables/useNavigator'
 
 const props = defineProps({
@@ -11,10 +12,23 @@ const props = defineProps({
   value: {
     type: String,
     required: true
+  },
+  version: {
+    type: String,
+    default: ''
+  },
+  updated: {
+    type: [Array, String],
+    default: null
+  },
+  status: {
+    type: String,
+    default: ''
   }
 })
 
 const { register, index, navigate, selected } = useNavigator()
+const headingStatus = useHeadingStatus(props)
 
 watch(() => props.value, (val) => {
   selected.value = val
@@ -32,5 +46,15 @@ onUpdated(() => {
 </script>
 
 <template>
-<h2 :id="id" @click="navigate(id)" v-html="value"></h2>
+<h2 :id="id" class="d-h2" @click="navigate(id)">
+  <span v-html="value"></span><template v-if="headingStatus">{{ ' ' }}<q-badge
+    class="d-heading__status"
+    align="middle"
+    :text-color="headingStatus.textColor"
+    :color="headingStatus.color"
+    :label="headingStatus.label"
+  >
+    <q-tooltip :hide-delay="3">{{ headingStatus.tooltip }}</q-tooltip>
+  </q-badge></template>
+</h2>
 </template>

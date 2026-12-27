@@ -46,6 +46,7 @@ import DBlockStepper from './DBlockStepper.vue'
 import DBlockCodeExample from './DBlockCodeExample.vue'
 import DBlockTerminal from './DBlockTerminal.vue'
 import DBlockApi from './DBlockApi.vue'
+import DBlockReleasePages from './DBlockReleasePages.vue'
 </script>
 
 <template>
@@ -59,26 +60,41 @@ import DBlockApi from './DBlockApi.vue'
     v-else-if="token.tag === 'h2'"
     :id="token.anchorId"
     :value="token.content"
+    :version="token.version"
+    :updated="token.updated"
+    :status="token.status"
   />
   <d-h3
     v-else-if="token.tag === 'h3'"
     :id="token.anchorId"
     :value="token.content"
+    :version="token.version"
+    :updated="token.updated"
+    :status="token.status"
   />
   <d-h4
     v-else-if="token.tag === 'h4'"
     :id="token.anchorId"
     :value="token.content"
+    :version="token.version"
+    :updated="token.updated"
+    :status="token.status"
   />
   <d-h5
     v-else-if="token.tag === 'h5'"
     :id="token.anchorId"
     :value="token.content"
+    :version="token.version"
+    :updated="token.updated"
+    :status="token.status"
   />
   <d-h6
     v-else-if="token.tag === 'h6'"
     :id="token.anchorId"
     :value="token.content"
+    :version="token.version"
+    :updated="token.updated"
+    :status="token.status"
   />
 
   <d-page-rich-content
@@ -191,6 +207,15 @@ import DBlockApi from './DBlockApi.vue'
     :src="token.src"
     :title="token.title"
     :page-link="token.pageLink"
+  />
+
+  <d-block-release-pages
+    v-else-if="token.tag === 'release-pages'"
+    :version="token.version"
+    :title="token.title"
+    :subtitle="token.subtitle"
+    :books="token.books"
+    :expanded="token.expanded"
   />
 
   <d-block-mermaid-diagram

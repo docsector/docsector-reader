@@ -32,3 +32,12 @@ describe('createDocsector — header', () => {
     expect(createDocsector({ header }).header).toBe(header)
   })
 })
+
+describe('createDocsector — pageHistory', () => {
+  it('leaves pageHistory null when not configured and passes explicit config through as written', () => {
+    expect(createDocsector({}).pageHistory).toBeNull()
+
+    const pageHistory = { enabled: false, maxCommits: 20 }
+    expect(createDocsector({ pageHistory }).pageHistory).toBe(pageHistory)
+  })
+})

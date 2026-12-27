@@ -1050,6 +1050,34 @@ export default {
     }
   },
 
+  '/content/blocks/release-pages': {
+    config: {
+      icon: 'new_releases',
+      status: 'done',
+      meta: {
+        description: {
+          'en-US': 'Release Pages — Documentation of Docsector Reader',
+          'pt-BR': 'Páginas do Release — Documentação do Docsector Reader'
+        }
+      },
+      book: 'manual',
+      menu: {},
+      subpages: {
+        showcase: true
+      }
+    },
+    data: {
+      'en-US': { title: 'Release Pages' },
+      'pt-BR': { title: 'Páginas do Release' }
+    },
+    metadata: {
+      tags: {
+        'en-US': 'release pages summary card upcoming new updated version chips homepage whats new',
+        'pt-BR': 'páginas do release cartão resumo próximas novas atualizadas chips versão página inicial novidades'
+      }
+    }
+  },
+
   '/content/blocks/tables': {
     config: {
       icon: 'table_chart',

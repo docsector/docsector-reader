@@ -61,7 +61,36 @@ const engineDefaults = {
       connectClaudeCode: 'Connect to Claude Code',
       connectClaudeCodeCaption: 'Use this MCP in Claude Code',
       connectCodex: 'Connect to Codex',
-      connectCodexCaption: 'Use this MCP in Codex'
+      connectCodexCaption: 'Use this MCP in Codex',
+      changelog: {
+        button: 'Page changelog',
+        title: 'Page changelog',
+        close: 'Close changelog',
+        loading: 'Loading page history…',
+        empty: 'No commit history available for this page.',
+        shallowNotice: 'Showing partial history from a shallow clone. Open GitHub for the full log.',
+        fallbackNotice: 'Showing commit history from the default language version of this page.',
+        loadError: 'Could not load page history.',
+        retry: 'Retry',
+        viewCommit: 'View commit on GitHub',
+        viewOnGitHub: 'View full history on GitHub',
+        commitSingle: '{count} commit',
+        commitPlural: '{count} commits'
+      }
+    },
+    releasePages: {
+      titleUpcoming: 'Coming in {version}',
+      titleReleased: "What's new in {version}",
+      subtitleUpcomingSingle: '{count} documentation page added or updated for this upcoming release.',
+      subtitleUpcoming: '{count} documentation pages added or updated for this upcoming release.',
+      subtitleReleasedSingle: '{count} documentation page added or updated in this release.',
+      subtitleReleased: '{count} documentation pages added or updated in this release.',
+      newSectionUpcoming: 'New pages coming soon',
+      newSectionReleased: 'New pages',
+      updatedSectionUpcoming: 'Pages being updated',
+      updatedSectionReleased: 'Updated pages',
+      expandAll: 'Expand all',
+      collapseAll: 'Collapse all'
     },
     menu: {
       settings: 'Settings',
@@ -188,7 +217,36 @@ const engineDefaults = {
       connectClaudeCode: 'Conectar ao Claude Code',
       connectClaudeCodeCaption: 'Use este MCP no Claude Code',
       connectCodex: 'Conectar ao Codex',
-      connectCodexCaption: 'Use este MCP no Codex'
+      connectCodexCaption: 'Use este MCP no Codex',
+      changelog: {
+        button: 'Histórico da página',
+        title: 'Histórico da página',
+        close: 'Fechar histórico',
+        loading: 'Carregando histórico da página…',
+        empty: 'Nenhum histórico de commits disponível para esta página.',
+        shallowNotice: 'Exibindo histórico parcial de um clone raso. Abra o GitHub para ver o histórico completo.',
+        fallbackNotice: 'Exibindo o histórico de commits da versão no idioma padrão desta página.',
+        loadError: 'Não foi possível carregar o histórico da página.',
+        retry: 'Tentar novamente',
+        viewCommit: 'Ver commit no GitHub',
+        viewOnGitHub: 'Ver histórico completo no GitHub',
+        commitSingle: '{count} commit',
+        commitPlural: '{count} commits'
+      }
+    },
+    releasePages: {
+      titleUpcoming: 'Chega na {version}',
+      titleReleased: 'Novidades na {version}',
+      subtitleUpcomingSingle: '{count} página da documentação adicionada ou atualizada para este próximo release.',
+      subtitleUpcoming: '{count} páginas da documentação adicionadas ou atualizadas para este próximo release.',
+      subtitleReleasedSingle: '{count} página da documentação adicionada ou atualizada neste release.',
+      subtitleReleased: '{count} páginas da documentação adicionadas ou atualizadas neste release.',
+      newSectionUpcoming: 'Novas páginas previstas',
+      newSectionReleased: 'Novas páginas',
+      updatedSectionUpcoming: 'Páginas em atualização',
+      updatedSectionReleased: 'Páginas atualizadas',
+      expandAll: 'Expandir tudo',
+      collapseAll: 'Recolher tudo'
     },
     menu: {
       settings: 'Configurações',

@@ -27,6 +27,27 @@ No Docsector, cada heading escrito no corpo do Markdown vira uma âncora navegá
 - Usa slugs compatíveis com GitHub nos hashes dos headings
 - Mantém os hashes de navegação alinhados ao heading selecionado
 - Monta a árvore de seções automaticamente a partir da estrutura do Markdown
+- Avalia chips opcionais de versão inline (`em breve`, `novo`, `atualizado`, `atualizando`, `rascunho`) em `h2`–`h6` mantendo slugs e rótulos do ToC limpos
+
+## Chips de Versão em Seções
+
+Qualquer título do corpo (`h2`–`h6`) pode declarar metadados de versão ao final da linha usando a sintaxe `:attr;` do Docsector:
+
+| Atributo | Finalidade |
+|---|---|
+| `:version="vX.Y.Z";` | Release que introduziu a seção (`em breve` antes do lançamento, `novo` durante sua minor) |
+| `:updated="vX.Y.Z";` | Um ou mais releases separados por vírgula que atualizaram a seção (`atualizando` / `atualizado`) |
+| `:status="draft";` | Status manual explícito (`draft`, `empty` ou o legado `new`) |
+
+Tanto blocos combinados (`:version="v1.5.0" updated="v1.6.0";`) quanto repetidos (`:version="v1.5.0"; :updated="v1.6.0";`) são aceitos. O Docsector remove o bloco de atributos antes de gerar o slug da âncora e o rótulo do Índice da Página, e ignora dois-pontos em texto corrido ou código inline.
+
+```markdown
+## Respostas em streaming :version="v2.2.0";
+
+### Retry backoff :updated="v2.1.0, v2.2.0";
+
+#### Hooks experimentais :status="draft";
+```
 
 ## Exemplo em Markdown
 
