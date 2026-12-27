@@ -211,6 +211,9 @@ body.body--dark
 
 .d-page-changelog
   &__panel
+    // ! QDialog turns pointer events off and back on only for a direct `div`:
+    //   without this, every touch and click falls through to the backdrop
+    pointer-events: auto
     width: min(100vw, 420px)
     max-width: 100vw
     height: 100%
